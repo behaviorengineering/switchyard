@@ -69,6 +69,17 @@ The profile sets only `model` and `model_provider`. It deliberately leaves
 `approval_policy` and `sandbox_mode` alone, because routing should not quietly
 change how Codex asks before it acts.
 
+The server config that the installer writes also has a `codex-auto-review`
+route. Codex sends its "Approve for me" reviews to that model ID, and the route
+forwards them unchanged to `codex-auto-review` on the ChatGPT backend. With a
+ChatGPT login, Codex sends these reviews to `codex-auto-review` even without
+Switchyard. So the installer prices that model at the `baseline_model` rates.
+Each review then adds the same amount to the actual cost and to the baseline,
+so reviews do not change the savings figure. If you change `baseline_model`,
+update this price to match. The installer does not overwrite an existing
+`composite.toml` or `menubar.toml`, so an existing install needs the route and
+the price added by hand.
+
 **Codex.app cannot use the profile.** It still writes profiles in the legacy
 format its own bundled CLI rejects. So it gets a whole config instead: the
 installer builds `~/.codex/config.toml.sy`, which is your `config.toml` with

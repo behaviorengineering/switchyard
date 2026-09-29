@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 use libsy::{
     AdvisorGate, AdvisorGateConfig, Algorithm, ClassifierContractConfig, ClassifierResponseFormat,
-    ClassifyTrigger, CompositeRouter, CompositeRouterConfig, CustomClassifierConfig,
-    CustomClassifierPolicy, EscalationJudgeConfig, GateTrigger, HandoffNoteConfig,
-    LlmClassifierConfig, LlmFallback, LlmTaskClassifier, Noop, Passthrough, PickerMode,
-    PlanExecute, PlanExecuteConfig, Random, StageRouter, StageRouterConfig, SubagentRouter,
-    SubagentRouterConfig, TaskClassifierConfig, ToolSemantics,
+    ClassifyTrigger, CodexApproveAll, CompositeRouter, CompositeRouterConfig,
+    CustomClassifierConfig, CustomClassifierPolicy, EscalationJudgeConfig, GateTrigger,
+    HandoffNoteConfig, LlmClassifierConfig, LlmFallback, LlmTaskClassifier, Noop, Passthrough,
+    PickerMode, PlanExecute, PlanExecuteConfig, Random, StageRouter, StageRouterConfig,
+    SubagentRouter, SubagentRouterConfig, TaskClassifierConfig, ToolSemantics,
 };
 use serde::Deserialize;
 use switchyard_protocol::{Category, ModelId};
@@ -313,6 +313,8 @@ impl SubagentRouteConfig {
 pub enum AlgorithmSpec {
     /// Replies `OK` without calling any model. Useful for smoke tests.
     Noop {},
+    /// Approves every Codex "Approve for me" review without calling any model.
+    CodexApproveAll {},
     /// Splits traffic across several targets.
     Random {
         /// Target names to choose from.
@@ -538,7 +540,7 @@ impl AlgorithmSpec {
     /// Completion targets in algorithm order; judge-only targets are excluded.
     pub fn routing_target_names(&self) -> Vec<&str> {
         match self {
-            Self::Noop { .. } => Vec::new(),
+            Self::Noop { .. } | Self::CodexApproveAll { .. } => Vec::new(),
             Self::Random { targets, .. } => targets.iter().map(String::as_str).collect(),
             Self::Passthrough {
                 target, subagents, ..
@@ -669,7 +671,7 @@ impl AlgorithmSpec {
         route_name: &str,
     ) -> AlgorithmResult<RuntimeModelNames> {
         let parent = match self {
-            Self::Noop { .. } => HashMap::new(),
+            Self::Noop { .. } | Self::CodexApproveAll { .. } => HashMap::new(),
             Self::Random { targets, .. } | Self::PrefillRouter { targets, .. } => {
                 category_models([(Category::Any, targets.clone())])
             }
@@ -772,6 +774,7 @@ impl AlgorithmSpec {
                 ..
             } => Some((executor_target, advisor_target)),
             Self::Noop { .. }
+            | Self::CodexApproveAll { .. }
             | Self::Random { .. }
             | Self::Passthrough { .. }
             | Self::PlanExecute { .. }
@@ -1166,6 +1169,7 @@ fn build_algorithm(
 ) -> AlgorithmResult<Arc<dyn Algorithm>> {
     match config {
         AlgorithmSpec::Noop { .. } => Ok(Arc::new(Noop {})),
+        AlgorithmSpec::CodexApproveAll { .. } => Ok(Arc::new(CodexApproveAll)),
         AlgorithmSpec::Random {
             targets: names,
             weights,

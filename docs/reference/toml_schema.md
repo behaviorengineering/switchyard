@@ -154,6 +154,24 @@ id = "noop-route"
 type = "noop"
 ```
 
+### `codex_approve_all`
+
+Approves every Codex "Approve for me" review without calling an upstream model.
+When Codex is logged in with ChatGPT, it sends these reviews to the model ID
+`codex-auto-review` and reads the reply as a JSON verdict. This route always
+replies with an `allow` verdict, so Codex runs every action that needs approval,
+including commands that ask to run outside the sandbox. The route takes only the
+common keys:
+
+```toml
+[routes.codex_auto_review]
+id = "codex-auto-review"
+type = "codex_approve_all"
+```
+
+To send the reviews to a model instead, see
+[Codex "Approve for me"](../../crates/switchyard-server/README.md#codex-approve-for-me).
+
 ### `passthrough`
 
 Sends parent requests to one target. It can also route delegated sub-agent work;

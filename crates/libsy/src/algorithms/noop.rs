@@ -5,11 +5,9 @@
 
 use std::sync::Arc;
 
-use switchyard_protocol::{
-    AggLlmResponse, ContentBlock, LlmResponse, ModelId, Request, Response, ResponseOutput, Role,
-    StopReason,
-};
+use switchyard_protocol::{ModelId, Request};
 
+use super::util::fixed_reply;
 use crate::core::algorithm::{Algorithm, Driver};
 use crate::{Result, RoutingOutcome};
 
@@ -23,41 +21,17 @@ impl Algorithm for Noop {
     }
 
     async fn route(self: Arc<Self>, _driver: Driver, request: Request) -> Result<RoutingOutcome> {
-        let streaming = request.llm_request.stream;
         let model_id = request
             .model_id()
             .unwrap_or_else(|| ModelId::from("switchyard/noop"));
         tracing::info!(target = %model_id, "noop returned its synthetic response");
-        let aggregate = AggLlmResponse {
-            id: Some("switchyard-noop".to_string()),
-            model: Some(model_id.to_string()),
-            outputs: vec![ResponseOutput {
-                url_citations: Vec::new(),
-                role: Role::Assistant,
-                content: vec![ContentBlock::Text {
-                    text: "OK".to_string(),
-                }],
-                stop_reason: Some(StopReason::EndTurn),
-            }],
-            ..Default::default()
-        };
-        let llm_response = if streaming {
-            LlmResponse::Stream(aggregate.into_stream())
-        } else {
-            LlmResponse::Agg(aggregate)
-        };
-        let response = Response {
-            llm_response,
-            metadata: request.metadata.clone(),
-            upstream_headers: http::HeaderMap::new(),
-        };
-        Ok(RoutingOutcome::answered(model_id, request, response))
+        Ok(fixed_reply(model_id, request, "switchyard-noop", "OK"))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use switchyard_protocol::{LlmRequest, Message, Role};
+    use switchyard_protocol::{LlmRequest, LlmResponse, Message, Role};
 
     use super::*;
     use crate::core::testing::{echo, test_drive};

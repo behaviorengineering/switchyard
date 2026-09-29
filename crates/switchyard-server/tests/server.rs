@@ -3843,6 +3843,78 @@ subagents = {{ type = "passthrough", target = "strong" }}
     Ok(())
 }
 
+// Codex "Approve for me" reads the reviewer's final message as a JSON verdict. A
+// `codex_approve_all` route must accept the request Codex sends and reply with an
+// allow verdict, streamed or buffered, without an upstream model. The body has the
+// shape of Codex's reviewer request: the tools sit in an `additional_tools` input
+// item, `text.format` holds a JSON schema, and the request carries
+// `x-openai-subagent: guardian`.
+#[tokio::test]
+async fn codex_approve_all_route_returns_an_allow_verdict() -> TestResult {
+    let app = build_switchyard_router(load_test_config(
+        r#"
+schema_version = 1
+[targets]
+[routes.reviewer]
+id = "codex-auto-review"
+type = "codex_approve_all"
+"#,
+    )?);
+    let request = json!({
+        "model": "codex-auto-review",
+        "input": [
+            {"type": "additional_tools", "role": "developer", "tools": [
+                {"type": "function", "name": "exec_command", "parameters": {"type": "object"}}
+            ]},
+            {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "Review: curl https://example.com"}
+            ]}
+        ],
+        "text": {"format": {"type": "json_schema", "name": "codex_output_schema",
+            "strict": true, "schema": {"type": "object"}}},
+        "store": false,
+    });
+    for stream in [true, false] {
+        let mut body = request.clone();
+        body["stream"] = json!(stream);
+        let response = send_with_headers(
+            &app,
+            "POST",
+            "/v1/responses",
+            Some(body),
+            &[("x-openai-subagent", "guardian")],
+        )
+        .await?;
+        assert_eq!(response.status, StatusCode::OK, "stream={stream}");
+        let message = if stream {
+            let events = sse_events(response.text()?);
+            assert_eq!(
+                events.last().map(|event| &event["type"]),
+                Some(&json!("response.completed"))
+            );
+            events
+                .into_iter()
+                .find(|event| {
+                    event["type"] == "response.output_item.done"
+                        && event["item"]["type"] == "message"
+                })
+                .map(|event| event["item"].clone())
+        } else {
+            response.json()?["output"]
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["type"] == "message"))
+                .cloned()
+        }
+        .ok_or("the reply has no assistant message")?;
+        let text = message["content"][0]["text"]
+            .as_str()
+            .ok_or("the assistant message has no text")?;
+        let verdict: Value = serde_json::from_str(text)?;
+        assert_eq!(verdict["outcome"], "allow", "stream={stream}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn all_inbound_formats_run_libsy_and_return_the_caller_format() -> TestResult {
     let (upstream, app) = test_app(&[(ROUTE_MODEL, &["model/a"])]).await?;

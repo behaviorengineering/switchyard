@@ -176,6 +176,48 @@ To add instructions for a target, set `system_prompt` on its `[targets.<name>]` 
 Switchyard prepends that text when the selected target serves a completion and retains
 the caller's instructions. Omit the setting to add no target instructions.
 
+## Codex "Approve for me"
+
+With "Approve for me" on, Codex asks a reviewer model to check each action that
+needs approval. When Codex is logged in with ChatGPT, it sends each review to the
+model ID `codex-auto-review`. Codex takes this ID from its built-in model
+catalog, so it sends the ID even though Switchyard does not list it. Codex has no
+config key for the reviewer model. If no route has that `id`, the server returns
+HTTP 404 `model_not_found`, and Codex does not run the action.
+
+Add a route whose `id` is `codex-auto-review`, then pick one of these setups:
+
+- Forward the review to Codex's own reviewer model. `examples/run_codex.sh` and
+  `scripts/macos/install.sh` use this setup. The target needs an `llm_client`
+  that serves `codex-auto-review`, such as the ChatGPT backend with
+  `forward_auth = true`:
+
+  ```toml
+  [llm_clients.chatgpt_backend]
+  format = "openai_responses"
+  base_url = "https://chatgpt.com/backend-api/codex"
+  forward_auth = true
+
+  [targets.reviewer]
+  id = "codex-auto-review"
+  llm_client = "chatgpt_backend"
+
+  [routes.codex_auto_review]
+  id = "codex-auto-review"
+  type = "passthrough"
+  target = "reviewer"
+  ```
+
+- Review with another model. Point `target` at any other target. Codex reads the
+  reviewer's final message as a JSON verdict, so use a model that can follow a
+  JSON output schema.
+- Approve every action without a review. Set `type = "codex_approve_all"` and
+  remove `target`. Codex then runs every action that needs approval, without any
+  check. See [`codex_approve_all`](../../docs/reference/toml_schema.md#codex_approve_all).
+
+When Codex is logged in with an API key, it sends its reviews to `gpt-5.6-luna`
+instead, so the route `id` must be `gpt-5.6-luna`.
+
 ## Endpoints
 
 | Method | Path | Purpose |

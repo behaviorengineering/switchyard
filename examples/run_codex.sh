@@ -46,6 +46,21 @@ classify_trigger = "user_turn"
 capable_target = "capable"
 efficient_target = "efficient"
 confidence_threshold = 0.5
+
+# With "Approve for me" on, Codex sends each approval review to the model
+# codex-auto-review. This route forwards the review unchanged to
+# codex-auto-review on the ChatGPT backend. To review with another model,
+# point `target` at a different target. To approve every action without a
+# review, set `type = "codex_approve_all"` and remove `target`; Codex then
+# runs every action that needs approval.
+[targets.reviewer]
+id = "codex-auto-review"
+llm_client = "chatgpt_backend"
+
+[routes.codex_auto_review]
+id = "codex-auto-review"
+type = "passthrough"
+target = "reviewer"
 EOF
 
 ./target/release/switchyard-server --config /tmp/composite.toml --dry-run
