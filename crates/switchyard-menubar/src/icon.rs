@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The menu bar glyph, drawn in code.
+//! The menu bar glyph: a track that splits in two, drawn in code.
 //!
-//! macOS scales the image to 18 points tall, so the source is drawn at 2x for
-//! retina displays. It is a template image: only the alpha channel matters,
-//! and the system recolors it for light and dark menu bars.
+//! macOS scales the image to 18 points tall, so it is drawn at 2x for retina
+//! displays. It is a template image, so only the alpha channel matters and the
+//! system recolors it for light and dark menu bars.
 
 /// Side length of the generated image, in pixels.
 pub const SIZE: u32 = 36;
@@ -13,7 +13,6 @@ pub const SIZE: u32 = 36;
 /// Half the stroke width, in pixels.
 const HALF_STROKE: f64 = 1.7;
 
-/// A track that splits in two: one request in, two tiers out.
 const SEGMENTS: [((f64, f64), (f64, f64)); 3] = [
     ((5.0, 18.0), (17.0, 18.0)),
     ((17.0, 18.0), (30.0, 7.0)),
@@ -39,19 +38,12 @@ pub fn glyph() -> Vec<u8> {
 }
 
 fn distance_to_segment(point: (f64, f64), start: (f64, f64), end: (f64, f64)) -> f64 {
-    let segment = (end.0 - start.0, end.1 - start.1);
-    let length_squared = segment.0 * segment.0 + segment.1 * segment.1;
-    let to_point = (point.0 - start.0, point.1 - start.1);
-    let projection = if length_squared == 0.0 {
-        0.0
-    } else {
-        ((to_point.0 * segment.0 + to_point.1 * segment.1) / length_squared).clamp(0.0, 1.0)
-    };
-    let closest = (
-        start.0 + segment.0 * projection,
-        start.1 + segment.1 * projection,
-    );
-    ((point.0 - closest.0).powi(2) + (point.1 - closest.1).powi(2)).sqrt()
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let length_squared = dx * dx + dy * dy;
+    let along = ((point.0 - start.0) * dx + (point.1 - start.1) * dy) / length_squared;
+    let along = along.clamp(0.0, 1.0);
+    let (cx, cy) = (start.0 + dx * along, start.1 + dy * along);
+    ((point.0 - cx).powi(2) + (point.1 - cy).powi(2)).sqrt()
 }
 
 #[cfg(test)]
@@ -63,27 +55,14 @@ mod tests {
     }
 
     #[test]
-    fn renders_a_full_rgba_buffer() {
+    fn draws_a_trunk_that_splits_in_two() {
         let pixels = glyph();
 
         assert_eq!(pixels.len(), (SIZE * SIZE * 4) as usize);
-    }
-
-    #[test]
-    fn draws_the_trunk_and_leaves_the_corners_clear() {
-        let pixels = glyph();
-
         assert_eq!(alpha(&pixels, 10, 18), 255, "the trunk is solid");
-        assert_eq!(alpha(&pixels, 0, 0), 0, "corners stay transparent");
-        assert_eq!(alpha(&pixels, SIZE - 1, SIZE - 1), 0);
-    }
-
-    #[test]
-    fn draws_both_branches() {
-        let pixels = glyph();
-
         assert!(alpha(&pixels, 29, 7) > 0, "upper branch reaches its end");
         assert!(alpha(&pixels, 29, 29) > 0, "lower branch reaches its end");
         assert_eq!(alpha(&pixels, 29, 18), 0, "nothing runs straight through");
+        assert_eq!(alpha(&pixels, 0, 0), 0, "corners stay transparent");
     }
 }

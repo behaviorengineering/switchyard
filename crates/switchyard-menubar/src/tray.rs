@@ -1,42 +1,27 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! macOS status item: owns the event loop, the menu, and the refresh worker.
-//!
-//! AppKit work has to stay on the main thread, and probing the server can
-//! block for seconds, so a worker thread owns the [`App`] and sends finished
-//! summaries back for the main thread to draw.
+//! macOS status item: owns the event loop and the menu.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
 use objc2_foundation::{MainThreadMarker, NSDate, NSDefaultRunLoopMode};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIconBuilder};
 
 use crate::app::App;
+use crate::config::Config;
 use crate::icon;
-use crate::summary::{Row, Summary};
+use crate::summary::Row;
 
-const RESTART_ID: &str = "restart-server";
-const OPEN_CONFIG_ID: &str = "open-config";
-const OPEN_SETTINGS_ID: &str = "open-settings";
-const QUIT_ID: &str = "quit";
+const RESTART: &str = "restart-server";
+const OPEN_CONFIG: &str = "open-config";
+const OPEN_SETTINGS: &str = "open-settings";
+const QUIT: &str = "quit";
 
-/// Shortest refresh the settings file may ask for.
-const MIN_REFRESH: Duration = Duration::from_secs(5);
-
-/// How long the main loop blocks waiting for a UI event before looking for a
-/// new summary. Short enough that the menu redraws promptly after an action.
+/// How long the loop blocks waiting for a UI event before checking the clock.
 const EVENT_POLL: f64 = 0.1;
-
-/// What the main thread asks the worker to do.
-enum Command {
-    RestartServer,
-    OpenConfig,
-    OpenSettings,
-}
 
 /// Runs the status item until the user quits.
 pub fn run(app: App) -> Result<(), String> {
@@ -45,56 +30,41 @@ pub fn run(app: App) -> Result<(), String> {
     // Accessory keeps the process out of the Dock and the app switcher.
     ns_app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
-    let (command_tx, summary_rx) = spawn_worker(app);
-    let tray = build_tray()?;
+    let glyph = Icon::from_rgba(icon::glyph(), icon::SIZE, icon::SIZE)
+        .map_err(|error| format!("build icon: {error}"))?;
+    let tray = TrayIconBuilder::new()
+        .with_icon(glyph)
+        .with_icon_as_template(true)
+        .with_tooltip("Switchyard")
+        .with_menu(Box::new(menu(&app.refresh())?))
+        .build()
+        .map_err(|error| format!("create status item: {error}"))?;
 
     ns_app.finishLaunching();
 
+    let interval = Duration::from_secs(app.config.refresh_seconds.max(5));
+    let mut next = Instant::now() + interval;
     loop {
         pump_events(&ns_app);
 
+        let mut redraw = false;
         while let Ok(event) = MenuEvent::receiver().try_recv() {
-            let command = match event.id.as_ref() {
-                QUIT_ID => return Ok(()),
-                RESTART_ID => Command::RestartServer,
-                OPEN_CONFIG_ID => Command::OpenConfig,
-                OPEN_SETTINGS_ID => Command::OpenSettings,
+            match event.id.as_ref() {
+                QUIT => return Ok(()),
+                RESTART => report(app.restart_server()),
+                OPEN_CONFIG => report(app.open(&app.config.config_file)),
+                OPEN_SETTINGS => report(app.open(&Config::default_path())),
                 // Informational rows are disabled, so nothing else fires.
                 _ => continue,
-            };
-            if command_tx.send(command).is_err() {
-                return Err("the refresh worker stopped".to_string());
             }
+            redraw = true;
         }
 
-        while let Ok(summary) = summary_rx.try_recv() {
-            apply(&tray, &summary);
+        if redraw || Instant::now() >= next {
+            tray.set_menu(Some(Box::new(menu(&app.refresh())?)));
+            next = Instant::now() + interval;
         }
     }
-}
-
-/// Starts the thread that owns the rollup and does every blocking call.
-fn spawn_worker(mut app: App) -> (Sender<Command>, Receiver<Summary>) {
-    let (command_tx, command_rx) = channel::<Command>();
-    let (summary_tx, summary_rx) = channel::<Summary>();
-    let interval = Duration::from_secs(app.config().refresh_seconds).max(MIN_REFRESH);
-
-    std::thread::spawn(move || {
-        loop {
-            if summary_tx.send(app.refresh()).is_err() {
-                return;
-            }
-            match command_rx.recv_timeout(interval) {
-                Err(RecvTimeoutError::Timeout) => {}
-                Ok(Command::RestartServer) => report(app.restart_server()),
-                Ok(Command::OpenConfig) => report(app.open_config()),
-                Ok(Command::OpenSettings) => report(app.open_settings()),
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-        }
-    });
-
-    (command_tx, summary_rx)
 }
 
 fn report(result: Result<(), String>) {
@@ -103,72 +73,36 @@ fn report(result: Result<(), String>) {
     }
 }
 
-fn build_tray() -> Result<TrayIcon, String> {
-    let icon = Icon::from_rgba(icon::glyph(), icon::SIZE, icon::SIZE)
-        .map_err(|error| format!("build icon: {error}"))?;
-    TrayIconBuilder::new()
-        .with_icon(icon)
-        .with_icon_as_template(true)
-        .with_tooltip("Switchyard")
-        .with_menu(Box::new(menu(None)?))
-        .build()
-        .map_err(|error| format!("create status item: {error}"))
-}
-
-fn apply(tray: &TrayIcon, summary: &Summary) {
-    match menu(Some(summary)) {
-        Ok(menu) => tray.set_menu(Some(Box::new(menu))),
-        Err(error) => eprintln!("switchyard-menubar: {error}"),
-    }
-    if let Err(error) = tray.set_tooltip(Some(&summary.tooltip)) {
-        eprintln!("switchyard-menubar: set tooltip: {error}");
-    }
-}
-
 /// Builds the whole menu: the summary rows, then the fixed actions.
-fn menu(summary: Option<&Summary>) -> Result<Menu, String> {
+fn menu(rows: &[Row]) -> Result<Menu, String> {
     let menu = Menu::new();
-    let append = |item: &dyn tray_icon::menu::IsMenuItem| {
+    let append = |item: &dyn IsMenuItem| {
         menu.append(item)
             .map_err(|error| format!("build menu: {error}"))
     };
 
-    match summary {
-        // Rows are labels, not commands, so they are disabled.
-        Some(summary) => {
-            for row in &summary.rows {
-                match row {
-                    Row::Separator => append(&PredefinedMenuItem::separator())?,
-                    Row::Label(text) => append(&MenuItem::new(text, false, None))?,
-                }
-            }
+    for row in rows {
+        match row {
+            Row::Separator => append(&PredefinedMenuItem::separator())?,
+            // Rows are labels, not commands, so they are disabled.
+            Row::Label(text) => append(&MenuItem::new(text, false, None))?,
         }
-        None => append(&MenuItem::new("Loading…", false, None))?,
     }
-
     append(&PredefinedMenuItem::separator())?;
-    append(&MenuItem::with_id(RESTART_ID, "Restart server", true, None))?;
-    append(&MenuItem::with_id(
-        OPEN_CONFIG_ID,
-        "Open server config…",
-        true,
-        None,
-    ))?;
-    append(&MenuItem::with_id(
-        OPEN_SETTINGS_ID,
-        "Open menu bar settings…",
-        true,
-        None,
-    ))?;
-    append(&PredefinedMenuItem::separator())?;
-    append(&MenuItem::with_id(QUIT_ID, "Quit", true, None))?;
+    for (id, text) in [
+        (RESTART, "Restart server"),
+        (OPEN_CONFIG, "Open server config…"),
+        (OPEN_SETTINGS, "Open menu bar settings…"),
+        (QUIT, "Quit"),
+    ] {
+        append(&MenuItem::with_id(id, text, true, None))?;
+    }
     Ok(menu)
 }
 
 /// Drains pending AppKit events, blocking briefly when there are none.
 fn pump_events(ns_app: &NSApplication) {
-    let deadline = NSDate::dateWithTimeIntervalSinceNow(EVENT_POLL);
-    let mut expiration = Some(deadline);
+    let mut expiration = Some(NSDate::dateWithTimeIntervalSinceNow(EVENT_POLL));
     while let Some(event) = unsafe {
         ns_app.nextEventMatchingMask_untilDate_inMode_dequeue(
             NSEventMask::Any,

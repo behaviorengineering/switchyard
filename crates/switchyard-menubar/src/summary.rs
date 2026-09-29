@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Turns rollups and prices into the rows the menu shows.
+//! Turns totals and prices into the rows the menu shows.
 
 use crate::config::Config;
 use crate::health::ServerStatus;
 use crate::pricing::{Savings, estimate};
-use crate::rollup::DayTotals;
+use crate::rollup::{Totals, Usage};
 
-/// Most model rows shown under a period, so the menu stays short.
+/// Most model rows shown, so the menu stays short.
 const MAX_MODEL_ROWS: usize = 5;
 
 /// One line of the menu. Rows are informational; the actions are fixed.
@@ -18,95 +18,66 @@ pub enum Row {
     Label(String),
 }
 
-impl Row {
-    fn label(text: impl Into<String>) -> Self {
-        Self::Label(text.into())
-    }
-}
-
-/// Everything the tray needs to redraw itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Summary {
-    /// Menu rows, top to bottom, above the action items.
-    pub rows: Vec<Row>,
-    /// Hover text on the menu bar icon.
-    pub tooltip: String,
+fn label(text: impl Into<String>) -> Row {
+    Row::Label(text.into())
 }
 
 /// Builds the menu body for the current day and trailing week.
-pub fn build(
-    status: ServerStatus,
-    today: &DayTotals,
-    week: &DayTotals,
-    config: &Config,
-) -> Summary {
+pub fn build(status: ServerStatus, usage: &Usage, config: &Config) -> Vec<Row> {
+    let state = match status {
+        ServerStatus::Running => "running",
+        ServerStatus::Stopped => "not responding",
+    };
     let mut rows = vec![
-        Row::label(status_text(status, &config.server_url)),
+        label(format!("Server: {state} · {}", config.server_url)),
         Row::Separator,
     ];
 
-    if today.is_empty() && week.is_empty() {
-        rows.push(Row::label("No requests recorded yet"));
-        return Summary {
-            rows,
-            tooltip: format!("Switchyard — {}", status.as_str()),
-        };
+    if usage.week.is_empty() {
+        rows.push(label("No requests recorded yet"));
+        return rows;
     }
 
-    let today_savings = estimate(today, &config.prices, &config.baseline_model);
-    let week_savings = estimate(week, &config.prices, &config.baseline_model);
-
-    rows.extend(period_rows("Today", today, today_savings));
+    rows.extend(period("Today", &usage.today, config));
     rows.push(Row::Separator);
-    rows.extend(period_rows("This week", week, week_savings));
+    rows.extend(period("This week", &usage.week, config));
 
-    let model_rows = model_share_rows(week);
-    if !model_rows.is_empty() {
+    let models = model_shares(&usage.week);
+    if !models.is_empty() {
         rows.push(Row::Separator);
-        rows.push(Row::label("This week by model"));
-        rows.extend(model_rows);
+        rows.push(label("This week by model"));
+        rows.extend(models);
     }
 
     if config.prices.is_empty() {
         rows.push(Row::Separator);
-        rows.push(Row::label("Add prices to menubar.toml to see savings"));
-    }
-
-    Summary {
-        rows,
-        tooltip: tooltip(today, today_savings),
-    }
-}
-
-fn status_text(status: ServerStatus, server_url: &str) -> String {
-    match status {
-        ServerStatus::Running => format!("Server: running · {server_url}"),
-        ServerStatus::Stopped => format!("Server: not responding · {server_url}"),
-    }
-}
-
-fn period_rows(label: &str, totals: &DayTotals, savings: Option<Savings>) -> Vec<Row> {
-    let requests = totals.requests();
-    let mut rows = vec![Row::label(format!(
-        "{label} — {} request{} · {} tokens",
-        format_count(requests),
-        if requests == 1 { "" } else { "s" },
-        format_tokens(totals.tokens())
-    ))];
-    if let Some(savings) = savings {
-        rows.push(Row::label(format!(
-            "    Saved {}{}",
-            format_money(savings.saved()),
-            savings
-                .percent()
-                .map(|percent| format!(" ({percent:.0}% of {})", format_money(savings.baseline)))
-                .unwrap_or_default()
-        )));
+        rows.push(label("Add prices to menubar.toml to see savings"));
     }
     rows
 }
 
-fn model_share_rows(week: &DayTotals) -> Vec<Row> {
+fn period(name: &str, totals: &Totals, config: &Config) -> Vec<Row> {
+    let requests = totals.requests();
+    let mut rows = vec![label(format!(
+        "{name} — {requests} request{} · {} tokens",
+        if requests == 1 { "" } else { "s" },
+        tokens(totals.tokens())
+    ))];
+    if let Some(savings) = estimate(totals, &config.prices, &config.baseline_model) {
+        rows.push(label(format!("    Saved {}", saved(&savings))));
+    }
+    rows
+}
+
+fn saved(savings: &Savings) -> String {
+    let amount = money(savings.saved());
+    match savings.percent() {
+        Some(percent) => format!("{amount} ({percent:.0}% of {})", money(savings.baseline)),
+        None => amount,
+    }
+}
+
+fn model_shares(week: &Totals) -> Vec<Row> {
     let total: u64 = week.routed.values().map(|tokens| tokens.total()).sum();
     if total == 0 {
         return Vec::new();
@@ -114,52 +85,26 @@ fn model_share_rows(week: &DayTotals) -> Vec<Row> {
     let mut models: Vec<_> = week
         .routed
         .iter()
-        .map(|(model, tokens)| (model.clone(), tokens.total()))
+        .map(|(model, tokens)| (model, tokens.total()))
         .collect();
     // Largest share first; model id breaks ties so the order is stable.
-    models.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
-    models.truncate(MAX_MODEL_ROWS);
+    models.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
     models
         .into_iter()
-        .map(|(model, tokens)| {
-            Row::label(format!(
+        .take(MAX_MODEL_ROWS)
+        .map(|(model, count)| {
+            label(format!(
                 "    {model} — {:.0}%",
-                tokens as f64 / total as f64 * 100.0
+                count as f64 / total as f64 * 100.0
             ))
         })
         .collect()
 }
 
-fn tooltip(today: &DayTotals, savings: Option<Savings>) -> String {
-    let base = format!(
-        "Switchyard — today: {} request{}, {} tokens",
-        format_count(today.requests()),
-        if today.requests() == 1 { "" } else { "s" },
-        format_tokens(today.tokens())
-    );
-    match savings {
-        Some(savings) => format!("{base}, {} saved", format_money(savings.saved())),
-        None => base,
-    }
-}
-
-/// Formats a count with thousands separators.
-fn format_count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// Formats a token count compactly, since exact totals are not useful here.
-fn format_tokens(value: u64) -> String {
+fn tokens(value: u64) -> String {
     match value {
-        0..=9_999 => format_count(value),
+        0..=9_999 => value.to_string(),
         10_000..=999_999 => format!("{:.0}K", value as f64 / 1_000.0),
         1_000_000..=999_999_999 => format!("{:.1}M", value as f64 / 1_000_000.0),
         _ => format!("{:.1}B", value as f64 / 1_000_000_000.0),
@@ -167,7 +112,7 @@ fn format_tokens(value: u64) -> String {
 }
 
 /// Formats dollars, keeping the sign readable when routing cost more than it saved.
-fn format_money(value: f64) -> String {
+fn money(value: f64) -> String {
     if value < 0.0 {
         format!("-${:.2}", -value)
     } else {
@@ -181,12 +126,11 @@ mod tests {
     use crate::pricing::{ModelPrice, PriceTable};
     use crate::rollup::ModelTokens;
 
-    fn tokens(fresh: u64, output: u64, requests: u64) -> ModelTokens {
+    fn counted(input: u64, output: u64, requests: u64) -> ModelTokens {
         ModelTokens {
             requests,
-            fresh_input: fresh,
+            input,
             cached_input: 0,
-            cache_write: 0,
             output,
         }
     }
@@ -220,10 +164,8 @@ mod tests {
         ])
     }
 
-    fn labels(summary: &Summary) -> Vec<String> {
-        summary
-            .rows
-            .iter()
+    fn labels(rows: &[Row]) -> Vec<String> {
+        rows.iter()
             .filter_map(|row| match row {
                 Row::Label(text) => Some(text.clone()),
                 Row::Separator => None,
@@ -231,18 +173,26 @@ mod tests {
             .collect()
     }
 
+    fn usage_of(today: Totals, week: Totals) -> Usage {
+        Usage { today, week }
+    }
+
     #[test]
     fn shows_requests_tokens_and_savings_for_both_periods() {
-        let mut today = DayTotals::default();
+        let mut today = Totals::default();
         today
             .routed
-            .insert("luna".to_string(), tokens(1_000_000, 100_000, 3));
-        let mut week = DayTotals::default();
+            .insert("luna".to_string(), counted(1_000_000, 100_000, 3));
+        let mut week = Totals::default();
         week.routed
-            .insert("luna".to_string(), tokens(4_000_000, 400_000, 12));
+            .insert("luna".to_string(), counted(4_000_000, 400_000, 12));
 
-        let summary = build(ServerStatus::Running, &today, &week, &config(priced()));
-        let labels = labels(&summary);
+        let rows = build(
+            ServerStatus::Running,
+            &usage_of(today, week),
+            &config(priced()),
+        );
+        let labels = labels(&rows);
 
         assert_eq!(labels[0], "Server: running · http://127.0.0.1:4123");
         assert_eq!(labels[1], "Today — 3 requests · 1.1M tokens");
@@ -253,18 +203,16 @@ mod tests {
 
     #[test]
     fn hides_savings_and_explains_why_when_prices_are_missing() {
-        let mut today = DayTotals::default();
-        today
-            .routed
-            .insert("luna".to_string(), tokens(1_000, 100, 1));
+        let mut week = Totals::default();
+        week.routed
+            .insert("luna".to_string(), counted(1_000, 100, 1));
 
-        let summary = build(
+        let rows = build(
             ServerStatus::Running,
-            &today,
-            &today,
+            &usage_of(week.clone(), week),
             &config(PriceTable::new()),
         );
-        let labels = labels(&summary);
+        let labels = labels(&rows);
 
         assert!(labels.iter().all(|label| !label.contains("Saved")));
         assert!(labels.iter().any(|label| label.contains("menubar.toml")));
@@ -272,36 +220,29 @@ mod tests {
 
     #[test]
     fn ranks_models_by_token_share() {
-        let mut week = DayTotals::default();
+        let mut week = Totals::default();
         week.routed
-            .insert("luna".to_string(), tokens(700_000, 0, 7));
-        week.routed.insert("sol".to_string(), tokens(300_000, 0, 3));
+            .insert("luna".to_string(), counted(700_000, 0, 7));
+        week.routed
+            .insert("sol".to_string(), counted(300_000, 0, 3));
 
-        let summary = build(
+        let rows = build(
             ServerStatus::Running,
-            &DayTotals::default(),
-            &week,
+            &usage_of(Totals::default(), week),
             &config(priced()),
         );
-        let labels = labels(&summary);
-        let models: Vec<_> = labels
-            .iter()
-            .filter(|label| label.contains('%') && label.contains('—') && label.starts_with("    "))
-            .cloned()
+        let models: Vec<_> = labels(&rows)
+            .into_iter()
+            .filter(|label| label.starts_with("    ") && label.ends_with('%'))
             .collect();
 
         assert_eq!(models, vec!["    luna — 70%", "    sol — 30%"]);
     }
 
     #[test]
-    fn reports_a_stopped_server() {
-        let summary = build(
-            ServerStatus::Stopped,
-            &DayTotals::default(),
-            &DayTotals::default(),
-            &config(priced()),
-        );
-        let labels = labels(&summary);
+    fn reports_a_stopped_server_with_no_traffic() {
+        let rows = build(ServerStatus::Stopped, &Usage::default(), &config(priced()));
+        let labels = labels(&rows);
 
         assert!(labels[0].starts_with("Server: not responding"));
         assert_eq!(labels[1], "No requests recorded yet");
@@ -309,34 +250,29 @@ mod tests {
 
     #[test]
     fn shows_a_loss_when_routing_overhead_exceeds_the_saving() {
-        let mut today = DayTotals::default();
-        today.routed.insert("sol".to_string(), tokens(1_000, 0, 1));
+        let mut today = Totals::default();
+        today.routed.insert("sol".to_string(), counted(1_000, 0, 1));
         today
             .classifier
-            .insert("sol".to_string(), tokens(1_000_000, 0, 1));
+            .insert("sol".to_string(), counted(1_000_000, 0, 1));
 
-        let summary = build(ServerStatus::Running, &today, &today, &config(priced()));
+        let rows = build(
+            ServerStatus::Running,
+            &usage_of(today.clone(), today),
+            &config(priced()),
+        );
 
-        assert!(labels(&summary)[2].starts_with("    Saved -$1.25"));
+        assert!(labels(&rows)[2].starts_with("    Saved -$1.25"));
     }
 
     #[test]
-    fn formats_counts_and_tokens_for_reading() {
-        assert_eq!(format_count(0), "0");
-        assert_eq!(format_count(412), "412");
-        assert_eq!(format_count(2_904), "2,904");
-        assert_eq!(format_count(1_234_567), "1,234,567");
+    fn formats_tokens_and_money_for_reading() {
+        assert_eq!(tokens(412), "412");
+        assert_eq!(tokens(12_345), "12K");
+        assert_eq!(tokens(1_400_000), "1.4M");
+        assert_eq!(tokens(9_700_000_000), "9.7B");
 
-        assert_eq!(format_tokens(412), "412");
-        assert_eq!(format_tokens(12_345), "12K");
-        assert_eq!(format_tokens(1_400_000), "1.4M");
-        assert_eq!(format_tokens(9_700_000_000), "9.7B");
-    }
-
-    #[test]
-    fn formats_money_with_a_readable_sign() {
-        assert_eq!(format_money(2.181), "$2.18");
-        assert_eq!(format_money(0.0), "$0.00");
-        assert_eq!(format_money(-0.125), "-$0.12");
+        assert_eq!(money(2.181), "$2.18");
+        assert_eq!(money(-0.125), "-$0.12");
     }
 }

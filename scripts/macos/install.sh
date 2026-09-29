@@ -47,43 +47,21 @@ write_once() {
   fi
 }
 
-# Writes stdin to a file, keeping any existing version as a timestamped backup.
-write_with_backup() {
+# Keeps a timestamped copy of a file this script is about to replace.
+back_up() {
   local path="$1"
+  [[ -f "$path" ]] || return 0
   if (( DRY_RUN )); then
-    [[ -f "$path" ]] && say "  would back up $path"
-    say "  would write $path"
-    cat >/dev/null
-    return
+    say "  would back up $path"
+  else
+    cp "$path" "$path.switchyard-backup.$(date +%Y%m%d%H%M%S)"
+    say "  backed up $path"
   fi
-  mkdir -p "$(dirname "$path")"
-  local incoming
-  incoming="$(mktemp)"
-  cat > "$incoming"
-  if [[ -f "$path" ]] && cmp -s "$incoming" "$path"; then
-    say "  $path is already up to date"
-    rm -f "$incoming"
-    return
-  fi
-  if [[ -f "$path" ]]; then
-    local backup
-    backup="$path.switchyard-backup.$(date +%Y%m%d%H%M%S)"
-    cp "$path" "$backup"
-    say "  backed up $path to $backup"
-  fi
-  cat "$incoming" > "$path"
-  rm -f "$incoming"
-  say "  wrote $path"
 }
 
 # Builds a whole Codex config that routes through Switchyard, derived from the
-# config you use now.
-#
-# Codex.app cannot use the sy profile: it writes profiles as [profiles.NAME]
-# tables inside config.toml, which its own bundled CLI now rejects as legacy
-# config. Inlining the settings at the top level is the one format both the
-# app and the CLI accept, so this is a second config.toml you swap in rather
-# than a profile you select.
+# config you use now. Codex.app cannot use the sy profile, so it gets a second
+# config.toml to swap in instead. See the crate README for why.
 #
 # Regenerating from an already-swapped config.toml yields the same file, since
 # the keys this adds are stripped before they are written back.
@@ -135,7 +113,7 @@ write_codex_switchyard_config() {
 }
 
 # Writes stdin to a file, replacing it. Used only for files this script owns.
-write_always() {
+write_file() {
   local path="$1"
   if (( DRY_RUN )); then
     say "  would write $path"
@@ -245,7 +223,7 @@ else
 fi
 
 step "Writing LaunchAgents"
-write_always "$LAUNCH_AGENTS/$SERVER_LABEL.plist" <<EOF
+write_file "$LAUNCH_AGENTS/$SERVER_LABEL.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -285,7 +263,7 @@ EOF
 
 # SuccessfulExit false means the Quit menu item stays quit, while a crash is
 # still restarted. Aqua-only, since there is no menu bar without a login session.
-write_always "$LAUNCH_AGENTS/$MENUBAR_LABEL.plist" <<EOF
+write_file "$LAUNCH_AGENTS/$MENUBAR_LABEL.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -340,7 +318,8 @@ strip_block "$CODEX_CONFIG" "$PROFILE_START" "$PROFILE_END" "the legacy sy profi
 # This profile only changes which router answers. Approval and sandbox
 # settings are deliberately left out, so the profile cannot loosen how Codex
 # asks before it acts. Set those yourself if you want them.
-write_with_backup "$CODEX_PROFILE_CONFIG" <<EOF
+back_up "$CODEX_PROFILE_CONFIG"
+write_file "$CODEX_PROFILE_CONFIG" <<EOF
 model = "switchyard"
 model_provider = "sy"
 

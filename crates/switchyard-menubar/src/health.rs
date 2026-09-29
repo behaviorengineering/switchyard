@@ -10,27 +10,15 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-/// How long the probe waits before calling the server unreachable.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Default port the installer configures the server to listen on.
-const DEFAULT_PORT: u16 = 4123;
+/// How long the probe waits before calling the server unreachable. Short,
+/// because it runs on the thread that draws the menu.
+const TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Whether the server answered its health check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ServerStatus {
     Running,
     Stopped,
-}
-
-impl ServerStatus {
-    /// Short word for the tooltip.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Stopped => "not responding",
-        }
-    }
 }
 
 /// Probes `GET /health`, treating any failure as a stopped server.
@@ -42,41 +30,26 @@ pub fn probe(server_url: &str) -> ServerStatus {
 }
 
 fn request(server_url: &str) -> std::io::Result<bool> {
-    let authority = authority(server_url);
+    // Strip the scheme and any path, then default the port.
+    let rest = server_url.rsplit("://").next().unwrap_or(server_url);
+    let mut authority = rest.split('/').next().unwrap_or(rest).to_string();
+    if !authority.contains(':') {
+        authority.push_str(":4123");
+    }
+
     let address = authority
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| std::io::Error::other(format!("no address for {authority}")))?;
-
-    let mut stream = TcpStream::connect_timeout(&address, PROBE_TIMEOUT)?;
-    stream.set_read_timeout(Some(PROBE_TIMEOUT))?;
-    stream.set_write_timeout(Some(PROBE_TIMEOUT))?;
-    write!(
-        stream,
-        "GET /health HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
-    )?;
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    // HTTP/1.0 needs no Host header and closes the connection for us.
+    stream.write_all(b"GET /health HTTP/1.0\r\n\r\n")?;
 
     let mut status_line = String::new();
     BufReader::new(stream).read_line(&mut status_line)?;
     Ok(status_line.contains(" 200"))
-}
-
-/// Extracts `host:port` from a base URL, defaulting the port.
-fn authority(server_url: &str) -> String {
-    let without_scheme = server_url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(server_url);
-    let host_port = without_scheme
-        .split(['/', '?'])
-        .next()
-        .unwrap_or(without_scheme)
-        .trim();
-    if host_port.contains(':') {
-        host_port.to_string()
-    } else {
-        format!("{host_port}:{DEFAULT_PORT}")
-    }
 }
 
 #[cfg(test)]
@@ -97,17 +70,12 @@ mod tests {
     }
 
     #[test]
-    fn reports_running_on_a_200() {
-        let url = serve("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    fn reports_running_only_on_a_200() {
+        let ok = serve("HTTP/1.1 200 OK\r\n\r\n");
+        let down = serve("HTTP/1.1 503 Service Unavailable\r\n\r\n");
 
-        assert_eq!(probe(&url), ServerStatus::Running);
-    }
-
-    #[test]
-    fn reports_stopped_on_an_error_status() {
-        let url = serve("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
-
-        assert_eq!(probe(&url), ServerStatus::Stopped);
+        assert_eq!(probe(&ok), ServerStatus::Running);
+        assert_eq!(probe(&down), ServerStatus::Stopped);
     }
 
     #[test]
@@ -124,10 +92,10 @@ mod tests {
     }
 
     #[test]
-    fn derives_the_authority_from_the_url() {
-        assert_eq!(authority("http://127.0.0.1:4123"), "127.0.0.1:4123");
-        assert_eq!(authority("http://127.0.0.1:4123/v1"), "127.0.0.1:4123");
-        assert_eq!(authority("127.0.0.1:9000"), "127.0.0.1:9000");
-        assert_eq!(authority("http://localhost"), "localhost:4123");
+    fn accepts_a_url_with_a_path_or_no_port() {
+        let ok = serve("HTTP/1.1 200 OK\r\n\r\n");
+
+        assert_eq!(probe(&format!("{ok}/v1")), ServerStatus::Running);
+        assert_eq!(probe("http://localhost"), ServerStatus::Stopped);
     }
 }

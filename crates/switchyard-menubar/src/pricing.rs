@@ -1,21 +1,20 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Counterfactual cost accounting: what routed traffic cost against what it
-//! would have cost had every call gone to one capable model.
+//! Counterfactual cost: what routed traffic cost against what it would have
+//! cost had every call gone to one capable model.
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::rollup::{DayTotals, ModelTokens};
+use crate::rollup::{ModelTokens, Totals};
 
-const TOKENS_PER_MILLION: f64 = 1_000_000.0;
+const PER_MILLION: f64 = 1_000_000.0;
 
 /// Per-million-token rates for one model.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct ModelPrice {
-    /// Rate for input tokens billed in full.
     pub input_per_mtok: f64,
     /// Rate for cache reads. Falls back to the full input rate.
     #[serde(default)]
@@ -27,13 +26,10 @@ pub struct ModelPrice {
 impl ModelPrice {
     fn cost(&self, tokens: &ModelTokens) -> f64 {
         let cached_rate = self.cached_input_per_mtok.unwrap_or(self.input_per_mtok);
-        // Cache writes are billed at the full input rate unless a provider
-        // charges a separate write rate, which none of the supported ones do.
-        let full_input = tokens.fresh_input.saturating_add(tokens.cache_write) as f64;
-        (full_input * self.input_per_mtok
+        (tokens.input as f64 * self.input_per_mtok
             + tokens.cached_input as f64 * cached_rate
             + tokens.output as f64 * self.output_per_mtok)
-            / TOKENS_PER_MILLION
+            / PER_MILLION
     }
 }
 
@@ -61,11 +57,11 @@ impl Savings {
     }
 }
 
-/// Prices a day against the baseline model.
+/// Prices a period against the baseline model.
 ///
-/// Returns `None` when any model in the totals has no entry in the table, since
-/// a partial bill would understate cost and overstate savings.
-pub fn estimate(totals: &DayTotals, prices: &PriceTable, baseline_model: &str) -> Option<Savings> {
+/// Returns `None` when any model seen has no entry in the table, since a
+/// partial bill would understate cost and overstate savings.
+pub fn estimate(totals: &Totals, prices: &PriceTable, baseline_model: &str) -> Option<Savings> {
     let baseline_price = prices.get(baseline_model)?;
 
     let mut actual = 0.0;
@@ -103,60 +99,44 @@ mod tests {
         ])
     }
 
-    fn tokens(fresh: u64, output: u64) -> ModelTokens {
+    fn tokens(input: u64, output: u64) -> ModelTokens {
         ModelTokens {
             requests: 1,
-            fresh_input: fresh,
+            input,
             cached_input: 0,
-            cache_write: 0,
             output,
         }
     }
 
     #[test]
     fn prices_the_cheaper_tier_against_the_capable_baseline() {
-        let mut totals = DayTotals::default();
+        let mut totals = Totals::default();
         totals
             .routed
             .insert("luna".to_string(), tokens(1_000_000, 100_000));
 
         let savings = estimate(&totals, &table(), "sol").expect("priced");
 
-        assert!((savings.actual - (0.25 + 0.2)).abs() < 1e-9);
-        assert!((savings.baseline - (1.25 + 1.0)).abs() < 1e-9);
-        assert!((savings.saved() - 1.8).abs() < 1e-9);
+        assert!((savings.actual - 0.45).abs() < 1e-9);
+        assert!((savings.baseline - 2.25).abs() < 1e-9);
         assert!((savings.percent().expect("percent") - 80.0).abs() < 1e-9);
     }
 
     #[test]
     fn classifier_overhead_counts_against_savings() {
-        let mut totals = DayTotals::default();
+        let mut totals = Totals::default();
         totals
             .routed
             .insert("luna".to_string(), tokens(1_000_000, 100_000));
-        let without_classifier = estimate(&totals, &table(), "sol").expect("priced");
+        let before = estimate(&totals, &table(), "sol").expect("priced");
 
         totals
             .classifier
             .insert("terra".to_string(), tokens(1_000_000, 10_000));
-        let with_classifier = estimate(&totals, &table(), "sol").expect("priced");
+        let after = estimate(&totals, &table(), "sol").expect("priced");
 
-        assert_eq!(with_classifier.baseline, without_classifier.baseline);
-        assert!(with_classifier.actual > without_classifier.actual);
-        assert!(with_classifier.saved() < without_classifier.saved());
-    }
-
-    #[test]
-    fn routing_everything_to_the_baseline_model_saves_nothing() {
-        let mut totals = DayTotals::default();
-        totals
-            .routed
-            .insert("sol".to_string(), tokens(1_000_000, 100_000));
-
-        let savings = estimate(&totals, &table(), "sol").expect("priced");
-
-        assert!(savings.saved().abs() < 1e-9);
-        assert!(savings.percent().expect("percent").abs() < 1e-9);
+        assert_eq!(after.baseline, before.baseline);
+        assert!(after.saved() < before.saved());
     }
 
     #[test]
@@ -169,47 +149,36 @@ mod tests {
                 output_per_mtok: 0.0,
             },
         )]);
-        let mut totals = DayTotals::default();
+        let mut totals = Totals::default();
         totals.routed.insert(
             "sol".to_string(),
             ModelTokens {
                 requests: 1,
-                fresh_input: 1_000_000,
+                input: 1_000_000,
                 cached_input: 1_000_000,
-                cache_write: 1_000_000,
                 output: 0,
             },
         );
 
         let savings = estimate(&totals, &prices, "sol").expect("priced");
 
-        assert!(
-            (savings.actual - 2.1).abs() < 1e-9,
-            "cache writes bill at the full input rate, reads at the cached rate"
-        );
+        assert!((savings.actual - 1.1).abs() < 1e-9);
     }
 
     #[test]
     fn an_unpriced_model_suppresses_the_estimate() {
-        let mut totals = DayTotals::default();
+        let mut totals = Totals::default();
         totals
             .routed
             .insert("unknown".to_string(), tokens(1_000, 100));
 
         assert!(estimate(&totals, &table(), "sol").is_none());
+        assert!(estimate(&Totals::default(), &table(), "absent").is_none());
     }
 
     #[test]
-    fn an_unpriced_baseline_suppresses_the_estimate() {
-        let mut totals = DayTotals::default();
-        totals.routed.insert("luna".to_string(), tokens(1_000, 100));
-
-        assert!(estimate(&totals, &table(), "absent").is_none());
-    }
-
-    #[test]
-    fn an_empty_day_has_no_percentage() {
-        let savings = estimate(&DayTotals::default(), &table(), "sol").expect("priced");
+    fn an_empty_period_has_no_percentage() {
+        let savings = estimate(&Totals::default(), &table(), "sol").expect("priced");
 
         assert_eq!(savings.saved(), 0.0);
         assert!(savings.percent().is_none());

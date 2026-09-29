@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Menu state: refreshes the rollup, probes the server, and runs menu actions.
+//! Menu state: reads the log, probes the server, and runs menu actions.
 
 use std::process::Command;
 
@@ -9,44 +9,30 @@ use chrono::Local;
 
 use crate::config::Config;
 use crate::health::probe;
-use crate::rollup::RollupReader;
-use crate::summary::{Summary, build};
+use crate::rollup;
+use crate::summary::{Row, build};
 
-/// Owns the incremental rollup between refreshes.
+/// Reads the settings once and answers with fresh menu rows on demand.
 pub struct App {
-    config: Config,
-    reader: RollupReader,
+    pub config: Config,
 }
 
 impl App {
-    /// Creates the state for a settings file already loaded from disk.
     pub fn new(config: Config) -> Self {
-        Self {
-            config,
-            reader: RollupReader::new(),
-        }
+        Self { config }
     }
 
-    /// Settings the menu was built from.
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
-    /// Folds in new log lines, probes the server, and rebuilds the menu body.
-    pub fn refresh(&mut self) -> Summary {
-        let today = Local::now().date_naive();
-        if let Err(error) = self.reader.refresh(&self.config.routing_log, today) {
-            eprintln!(
-                "switchyard-menubar: read {}: {error}",
-                self.config.routing_log.display()
-            );
-        }
-        build(
-            probe(&self.config.server_url),
-            &self.reader.day(today),
-            &self.reader.week_ending(today),
-            &self.config,
-        )
+    /// Rereads the log, probes the server, and rebuilds the menu body.
+    pub fn refresh(&self) -> Vec<Row> {
+        let usage = rollup::read(&self.config.routing_log, Local::now().date_naive())
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "switchyard-menubar: read {}: {error}",
+                    self.config.routing_log.display()
+                );
+                rollup::Usage::default()
+            });
+        build(probe(&self.config.server_url), &usage, &self.config)
     }
 
     /// Restarts the server's LaunchAgent.
@@ -56,16 +42,9 @@ impl App {
         run("launchctl", &["kickstart", "-k", &target]).map(|_| ())
     }
 
-    /// Opens the server TOML in the user's editor.
-    pub fn open_config(&self) -> Result<(), String> {
-        let path = self.config.config_file.display().to_string();
-        run("open", &["-t", &path]).map(|_| ())
-    }
-
-    /// Opens the settings TOML in the user's editor.
-    pub fn open_settings(&self) -> Result<(), String> {
-        let path = Config::default_path().display().to_string();
-        run("open", &["-t", &path]).map(|_| ())
+    /// Opens a config file in the user's editor.
+    pub fn open(&self, path: &std::path::Path) -> Result<(), String> {
+        run("open", &["-t", &path.display().to_string()]).map(|_| ())
     }
 }
 
@@ -88,7 +67,6 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::summary::Row;
 
     #[test]
     fn refresh_reads_the_configured_log() {
@@ -98,23 +76,20 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                r#"{{"ts":"{ts}","route_id":"switchyard","algorithm":"composite","model":"luna","tier":"","prompt_tokens":1000,"cached_tokens":0,"cache_creation_tokens":0,"completion_tokens":100,"reasoning_tokens":0,"total_tokens":1100}}"#
+                r#"{{"ts":"{ts}","model":"luna","tier":"","prompt_tokens":1000,"cached_tokens":0,"completion_tokens":100,"reasoning_tokens":0}}"#
             ) + "\n",
         )
         .expect("write log");
 
-        let mut app = App::new(Config {
+        let app = App::new(Config {
             routing_log: path,
             ..Config::default()
         });
-        let summary = app.refresh();
+        let rows = app.refresh();
 
         assert!(
-            summary
-                .rows
-                .contains(&Row::Label("Today — 1 request · 1,100 tokens".to_string())),
-            "unexpected rows: {:?}",
-            summary.rows
+            rows.contains(&Row::Label("Today — 1 request · 1100 tokens".to_string())),
+            "unexpected rows: {rows:?}"
         );
     }
 
