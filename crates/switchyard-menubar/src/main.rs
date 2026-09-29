@@ -10,10 +10,12 @@
 mod app;
 mod config;
 mod health;
-mod icon;
 mod pricing;
 mod rollup;
 mod summary;
+// The status item and the glyph it draws are the only platform-specific code.
+#[cfg(target_os = "macos")]
+mod icon;
 #[cfg(target_os = "macos")]
 mod tray;
 
@@ -55,12 +57,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let app = app::App::new(config);
-
     // Off macOS there is no menu bar to attach to, so printing is the whole
     // program. That keeps the rollup and pricing logic buildable everywhere.
     if print_only || !cfg!(target_os = "macos") {
-        for row in app.refresh() {
+        for row in app::refresh(&config) {
             match row {
                 summary::Row::Separator => println!(),
                 summary::Row::Label(text) => println!("{text}"),
@@ -70,7 +70,7 @@ fn main() -> ExitCode {
     }
 
     #[cfg(target_os = "macos")]
-    if let Err(error) = tray::run(app) {
+    if let Err(error) = tray::run(config) {
         eprintln!("switchyard-menubar: {error}");
         return ExitCode::FAILURE;
     }
