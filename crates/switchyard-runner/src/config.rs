@@ -572,7 +572,7 @@ struct LlmClientConfig {
     api_key_env: Option<String>,
     #[serde(default)]
     forward_auth: bool,
-    /// Caller API family whose credential this client forwards. Unset uses the family of `format`.
+    /// Caller API family whose credential this client forwards. When unset, `format` decides.
     forward_auth_from: Option<CallerAuthKind>,
     #[serde(default)]
     extra_headers: BTreeMap<String, String>,
@@ -1923,7 +1923,7 @@ confidence_threshold = 0.5
         }
     }
 
-    // One route whose judge uses a Responses client and whose answers use a Messages client.
+    // Builds one route whose judge uses a Responses client and whose tiers use a Messages client.
     fn mixed_forwarding_config(responses_auth: &str, messages_auth: &str) -> String {
         format!(
             r#"

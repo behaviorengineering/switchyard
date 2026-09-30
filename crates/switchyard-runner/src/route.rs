@@ -33,7 +33,7 @@ pub struct ModelCapabilities {
 
 /// Caller credential family required by a forwarded-auth route.
 ///
-/// Configuration spells the variants `anthropic` and `openai`, matching [`Self::as_str`].
+/// Config files spell the variants `anthropic` and `openai`, the strings [`Self::as_str`] returns.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum CallerAuthKind {

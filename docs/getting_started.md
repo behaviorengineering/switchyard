@@ -109,12 +109,15 @@ A client can set `forward_auth = true` instead of `api_key_env` to send each
 caller's credential to that upstream. OpenAI clients forward `authorization`,
 `chatgpt-account-id`, and `x-openai-fedramp`. Anthropic clients forward
 `authorization` or `x-api-key`. Enable this only for an upstream that should
-receive the caller's login. All backends reachable through the route, including
-efficient and capable targets, must use the same provider, unless a gateway
-accepts one key on every endpoint (see `forward_auth_from` in the
-[TOML schema](reference/toml_schema.md#llm_clientsname)). Other application
-headers are preserved, so they may contain provider-specific credentials. The
-server rejects a forwarding route called through the other provider's API.
+receive the caller's login. Every forwarding client reachable through the
+route, including efficient and capable targets, must accept the same caller
+credential, which usually means the same provider. When one gateway accepts the
+same bearer token on `/v1/chat/completions`, `/v1/responses`, and
+`/v1/messages`, set `forward_auth_from = "openai"` on its `anthropic_messages`
+client; see the [TOML schema](reference/toml_schema.md#llm_clientsname). Other
+application headers are also forwarded, so they may contain provider-specific
+credentials. The server rejects a forwarding route called through the other
+provider's API.
 
 ### Run the server
 

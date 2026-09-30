@@ -91,7 +91,7 @@ values.
 This setting gives `base_url` the caller's login. Enable it only when that
 upstream should receive the credential, and use HTTPS unless the upstream runs
 on loopback. All forwarding clients reachable through the route must accept the
-same caller credential because other application headers are preserved and may
+same caller credential. Other application headers are also forwarded and may
 contain provider-specific credentials. Forwarding clients do not follow HTTP
 redirects. Check every forwarding client used by a route, including classifier
 and judge targets. The server rejects an Anthropic forwarding route called
@@ -120,15 +120,27 @@ forward_auth = true
 forward_auth_from = "openai"
 ```
 
-The Anthropic client then sends the caller's `authorization` header unchanged
-and adds `anthropic-version`. The route accepts `/v1/chat/completions` and
-`/v1/responses` callers and still returns `400` to `/v1/messages` callers. Point
-both clients at the same gateway, because the Anthropic client also receives the
-caller's other application headers. The server rejects `forward_auth_from`
-without `forward_auth = true`. It also rejects `forward_auth_from = "anthropic"`
-on `openai_chat` and `openai_responses` clients: OpenAI-format upstreams read
-the credential only from `authorization`, and Anthropic callers often send
-`x-api-key` instead.
+The Anthropic client then forwards the caller's `authorization` header
+unchanged, plus `x-api-key` if the caller sent one. It never builds `x-api-key`
+from the bearer token. It adds `anthropic-version` as it does for every
+Anthropic request.
+
+`forward_auth_from` applies to the client, not to a single route. Every route
+that uses the opted-in client accepts `/v1/chat/completions` and
+`/v1/responses` callers and returns `400` to `/v1/messages` and
+`/v1/messages/count_tokens` callers. This includes a passthrough route whose
+only target uses that client. To serve Claude Code or another Messages caller
+from the same gateway, give it a route that uses a second
+`anthropic_messages` client without `forward_auth_from`.
+
+Point both clients at the same gateway. The server does not check this. The
+Anthropic client also receives the caller's other application headers, such as
+`chatgpt-account-id`.
+
+The server rejects `forward_auth_from` without `forward_auth = true`. It also
+rejects `forward_auth_from = "anthropic"` on `openai_chat` and
+`openai_responses` clients: OpenAI-format upstreams read the credential only
+from `authorization`, and Anthropic callers often send `x-api-key` instead.
 
 ## `[targets.<name>]`
 

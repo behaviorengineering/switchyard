@@ -214,9 +214,12 @@ provider calls. Secure forwarding support is tracked in
 For deployment-owned credentials, remove `forward_auth` or set it to `false`
 and configure `api_key_env` on each authenticated client. The two options cannot
 be enabled together. If each caller must use its own provider credential, use
-standalone `switchyard-server`. Standalone forwarding requires the caller and
-target to use the same credential family: OpenAI-compatible (Chat Completions
-and Responses) or Anthropic (Messages).
+standalone `switchyard-server`. Standalone forwarding usually requires the
+caller and target to use the same credential family: OpenAI-compatible (Chat
+Completions and Responses) or Anthropic (Messages). An `anthropic_messages`
+client with `forward_auth_from = "openai"` accepts the bearer token of a Chat
+Completions or Responses caller instead; see the
+[TOML schema](../../docs/reference/toml_schema.md#llm_clientsname).
 
 Support for provider-specific fields depends on the source and target formats.
 Test any fields that your application relies on before deploying a translated

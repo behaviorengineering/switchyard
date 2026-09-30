@@ -93,13 +93,13 @@ caller's credential to the configured upstream. OpenAI clients forward
 forward `authorization` or `x-api-key`. Enable this only when every forwarding
 client's `base_url` should receive the caller's login. All forwarding clients
 reachable through the route must accept the same caller credential. Other
-application headers are preserved and may contain provider-specific credentials.
-A forwarding route must be called through the matching provider API. When one
-gateway accepts the same bearer token on every endpoint, set
-`forward_auth_from = "openai"` on its `anthropic_messages` client. One route can
-then mix that client with OpenAI-format clients and serve Chat Completions and
-Responses callers; see the
-[TOML schema](../../docs/reference/toml_schema.md#llm_clientsname).
+application headers are also forwarded and may contain provider-specific
+credentials. A forwarding route must be called through the matching provider
+API. When one gateway accepts the same bearer token on every endpoint, set
+`forward_auth_from = "openai"` on its `anthropic_messages` client. A route can
+then combine that client with OpenAI-format clients and serve Chat Completions
+and Responses callers. Every route that uses that client refuses Messages
+callers; see the [TOML schema](../../docs/reference/toml_schema.md#llm_clientsname).
 Target-level `extra_body` values are shallow-merged into the upstream request when
 the request does not already contain that key.
 Target-level `system_prompt` values are prepended when that target serves a completion.

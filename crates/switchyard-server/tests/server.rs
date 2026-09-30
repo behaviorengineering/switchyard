@@ -3274,9 +3274,9 @@ target = "openai"
     Ok(())
 }
 
-/// A local gateway that serves Responses and Messages under one base URL and one key.
-/// It records the credential headers each call received. The Responses judge always
-/// picks the efficient tier.
+/// Handles requests for a stub gateway that serves Responses and Messages under one base URL
+/// and one key. It records the credential and application headers that each call receives.
+/// Its Responses judge verdict always picks the efficient tier.
 async fn upstream_gateway_records_auth(
     State(calls): State<Arc<Mutex<Vec<Value>>>>,
     uri: Uri,
@@ -3387,7 +3387,7 @@ base_threshold = 0.5
             Some("model/efficient")
         );
     }
-    // The Messages call gets the caller's bearer token unchanged, no `x-api-key`, and
+    // The Messages call receives the caller's bearer token unchanged, no `x-api-key`, and
     // the caller's other application headers.
     let judge = json!({
         "path": "/v1/responses", "authorization": "Bearer gateway-key", "x_api_key": null,
@@ -3402,7 +3402,7 @@ base_threshold = 0.5
         [judge.clone(), answer.clone(), judge, answer]
     );
 
-    // The route forwards an OpenAI login, so Anthropic Messages callers are still refused.
+    // The route forwards an OpenAI login, so the server still refuses Messages callers.
     let wrong_api = send_with_headers(
         &app,
         "POST",
