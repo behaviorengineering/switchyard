@@ -54,8 +54,7 @@ impl ListError {
 /// Lists the client's model IDs, sorted. A client that sends a key and gets
 /// none fails with [`ListError::NoKey`] without a request.
 pub fn list(client: &Client, key: Option<&str>) -> Result<Vec<String>, ListError> {
-    let needs_key = client.forward_auth || client.api_key_env.is_some();
-    if needs_key && key.is_none() {
+    if sends_key(client) && key.is_none() {
         return Err(ListError::NoKey);
     }
     fetch(
@@ -116,7 +115,7 @@ pub fn list_all(clients: &[Client]) -> Vec<Result<Vec<String>, ListError>> {
     clients
         .iter()
         .map(|client| {
-            let key = if client.forward_auth || client.api_key_env.is_some() {
+            let key = if sends_key(client) {
                 env_key(client).or_else(|| {
                     saved
                         .get_or_insert_with(|| saved_key(&client.base_url))
@@ -128,6 +127,11 @@ pub fn list_all(clients: &[Client]) -> Vec<Result<Vec<String>, ListError>> {
             list(client, key.as_deref())
         })
         .collect()
+}
+
+/// Whether the server sends a key to this client, so listing needs one too.
+fn sends_key(client: &Client) -> bool {
+    client.forward_auth || client.api_key_env.is_some()
 }
 
 fn env_key(client: &Client) -> Option<String> {
