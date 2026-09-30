@@ -68,10 +68,10 @@ fn server_binary() -> Result<PathBuf, String> {
 /// over it, so a reader never sees a half-written config. When the check
 /// fails, nothing is written and the server's error is returned.
 fn save_checked(binary: &Path, path: &Path, text: &str) -> Result<String, String> {
-    let dir = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    // Replace the file a symlink names, so the link itself stays in place.
+    let file =
+        std::fs::canonicalize(path).map_err(|error| format!("find {}: {error}", path.display()))?;
+    let dir = file.parent().unwrap_or(Path::new("/"));
     let mut candidate = tempfile::Builder::new()
         .prefix(".switchyard-picker-")
         .suffix(".toml")
@@ -81,7 +81,7 @@ fn save_checked(binary: &Path, path: &Path, text: &str) -> Result<String, String
         .write_all(text.as_bytes())
         .and_then(|()| candidate.as_file().sync_all())
         .map_err(|error| format!("write {}: {error}", candidate.path().display()))?;
-    if let Ok(metadata) = std::fs::metadata(path) {
+    if let Ok(metadata) = std::fs::metadata(&file) {
         candidate
             .as_file()
             .set_permissions(metadata.permissions())
@@ -98,12 +98,13 @@ fn save_checked(binary: &Path, path: &Path, text: &str) -> Result<String, String
 
     let backup = PathBuf::from(format!(
         "{}.switchyard-backup.{}",
-        path.display(),
+        file.display(),
         Local::now().format("%Y%m%d%H%M%S")
     ));
-    std::fs::copy(path, &backup).map_err(|error| format!("back up {}: {error}", path.display()))?;
+    std::fs::copy(&file, &backup)
+        .map_err(|error| format!("back up {}: {error}", path.display()))?;
     candidate
-        .persist(path)
+        .persist(&file)
         .map_err(|error| format!("replace {}: {}", path.display(), error.error))?;
     Ok(format!(
         "switchyard-server --dry-run: {summary}\nSaved {}, and kept the old file as {}.",
@@ -241,6 +242,24 @@ mod tests {
         let backups = backups(dir.path());
         assert_eq!(backups.len(), 1);
         assert_eq!(std::fs::read_to_string(&backups[0]).expect("read"), "old");
+    }
+
+    #[test]
+    fn saving_through_a_symlink_replaces_the_linked_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("dotfiles.toml");
+        let link = dir.path().join("composite.toml");
+        std::fs::write(&real, "old").expect("write config");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let binary = fake_server(dir.path(), r#"echo "server OK: hub""#);
+
+        save_checked(&binary, &link, "new").expect("saved");
+
+        let link_type = std::fs::symlink_metadata(&link)
+            .expect("metadata")
+            .file_type();
+        assert!(link_type.is_symlink(), "the link is kept");
+        assert_eq!(std::fs::read_to_string(&real).expect("read"), "new");
     }
 
     #[test]
