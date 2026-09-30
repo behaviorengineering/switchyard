@@ -13,7 +13,7 @@ use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 /// The part a model plays in a route. A choice made for one algorithm carries
 /// over to the role with the same tier when the user switches algorithms.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Tier {
     Judge,
     Capable,

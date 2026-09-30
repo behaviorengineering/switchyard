@@ -30,7 +30,7 @@ use objc2_foundation::{
 use crate::config::Config;
 use crate::models::{self, ListError};
 use crate::server;
-use crate::server_config::{ALGORITHMS, Choice, Client, Role, Route, ServerConfig};
+use crate::server_config::{ALGORITHMS, Choice, Client, Role, Route, ServerConfig, Tier};
 
 // Control tags. Role rows use `CLIENT_TAG + row` for the client popup and
 // `MODEL_TAG + row` for the model box. A pick from the model list arrives as
@@ -169,6 +169,9 @@ pub struct Picker {
     roles: Vec<Role>,
     /// One choice per role, in role order.
     choices: Vec<Choice>,
+    /// The latest choice for each tier on this route. A tier the next
+    /// algorithm lacks stays here, so switching back restores it.
+    by_tier: HashMap<Tier, Choice>,
     /// Model lists by client name, kept while the app runs.
     listings: HashMap<String, Listing>,
     status: String,
@@ -210,6 +213,7 @@ impl Picker {
             algorithm: 0,
             roles: Vec::new(),
             choices: Vec::new(),
+            by_tier: HashMap::new(),
             listings: HashMap::new(),
             status: String::new(),
             busy: false,
@@ -284,6 +288,7 @@ impl Picker {
 
     /// Shows the selected route's current algorithm and models.
     fn select_route(&mut self) {
+        self.by_tier.clear();
         let (Some(config), Some(route)) = (&self.config, self.routes.get(self.route)) else {
             return;
         };
@@ -312,10 +317,15 @@ impl Picker {
         self.list_models();
     }
 
-    /// Switches the algorithm. Each new role starts from the old role with the
-    /// same tier, so the capable model stays the capable one.
+    /// Switches the algorithm. Each new role starts from the latest choice
+    /// for its tier on this route, so the capable model stays the capable one.
     fn select_algorithm(&mut self, index: usize) {
         self.read_models();
+        for (role, choice) in self.roles.iter().zip(&self.choices) {
+            if let Some(tier) = role.tier {
+                self.by_tier.insert(tier, choice.clone());
+            }
+        }
         let (Some(config), Some(route), Some(algorithm)) = (
             &self.config,
             self.routes.get(self.route),
@@ -328,8 +338,7 @@ impl Picker {
             .iter()
             .map(|role| {
                 role.tier
-                    .and_then(|tier| self.roles.iter().position(|old| old.tier == Some(tier)))
-                    .and_then(|old| self.choices.get(old).cloned())
+                    .and_then(|tier| self.by_tier.get(&tier).cloned())
                     .unwrap_or_default()
             })
             .collect();
