@@ -79,7 +79,7 @@ fn save_checked(binary: &Path, path: &Path, text: &str) -> Result<String, String
         .map_err(|error| format!("create a file in {}: {error}", dir.display()))?;
     candidate
         .write_all(text.as_bytes())
-        .and_then(|()| candidate.flush())
+        .and_then(|()| candidate.as_file().sync_all())
         .map_err(|error| format!("write {}: {error}", candidate.path().display()))?;
     if let Ok(metadata) = std::fs::metadata(path) {
         candidate
