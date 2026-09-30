@@ -29,5 +29,5 @@ security-framework = "3"
 tray-icon = "0.25"
 
 [dev-dependencies]
-# Tests check edited configs with the parser the server runs.
+# The tests check each edited config with the server's own config parser.
 switchyard-runner.workspace = true

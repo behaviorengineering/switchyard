@@ -25,8 +25,9 @@ pub enum Tier {
 pub struct Algorithm {
     pub kind: &'static str,
     pub summary: &'static str,
-    /// Label, tier, and the key path under the route that names the target.
-    /// Empty for `random`, whose roles are the entries of its `targets` list.
+    /// Each role's label, tier, and the key path under the route that names
+    /// the role's target. The list is empty for `random`, whose roles are the
+    /// entries of its `targets` list.
     roles: &'static [(&'static str, Tier, &'static [&'static str])],
     /// Required settings written when a route switches to this type. They
     /// match the values the routing docs use in their examples.
@@ -166,9 +167,9 @@ const COMMON_ROUTE_KEYS: [&str; 6] = [
 /// One entry under `[routes]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Route {
-    /// Table name, local to the file.
+    /// The route's table name in this file. Callers never send it.
     pub key: String,
-    /// Public model ID that callers send.
+    /// The public model ID that callers send.
     pub id: String,
     pub kind: String,
 }
@@ -311,9 +312,11 @@ impl ServerConfig {
     /// For each role, in order of preference: keep the route's target when it
     /// already names the model; use another target that names exactly this
     /// model on this client; change the route's target in place when no other
-    /// route or role uses it, keeping settings such as `extra_body` and
-    /// `omit_body_fields`; otherwise add a new target that copies those
-    /// settings. Targets no route uses any more are left in the file.
+    /// route or role uses it, including a role earlier in this edit; otherwise
+    /// add a new target that copies it. A changed or copied target keeps
+    /// settings such as `extra_body` and `omit_body_fields`, including
+    /// settings meant for the old model. Targets no route uses any more are
+    /// left in the file.
     pub fn edit(
         &self,
         route: &str,
@@ -434,7 +437,7 @@ impl ServerConfig {
         }
     }
 
-    /// How many times each target name appears in any route, nested
+    /// Counts how many times each target name appears in any route, nested
     /// policies included. A name that appears once belongs to one role.
     fn target_references(&self) -> HashMap<&str, usize> {
         let mut counts: HashMap<&str, usize> = entries(self.table("targets"))
@@ -452,7 +455,7 @@ impl ServerConfig {
 }
 
 /// Picks or writes the target that serves `choice` for one role, and returns
-/// its name. Reusing a target counts as one more reference to it, so a later
+/// its name. Reusing a target adds one to its reference count, so a later
 /// role in the same edit copies that target instead of changing it in place.
 fn choose_target(
     doc: &mut DocumentMut,

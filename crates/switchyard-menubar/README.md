@@ -66,7 +66,9 @@ installed next to the menu bar app. If the check fails, the window shows the
 server's error and the file does not change. If it passes, the app saves the
 file, keeps the old one as `<file>.switchyard-backup.<timestamp>`, restarts
 the server with `launchctl kickstart -k gui/<uid>/<launchd_label>`, and says
-whether the server answers `/health`.
+whether the server answers `/health`. If `config_file` is a symlink, the app
+writes the file that the link points to, puts the backup next to that file,
+and leaves the link in place.
 
 The app changes as little of the file as it can:
 
@@ -75,13 +77,22 @@ The app changes as little of the file as it can:
 - A role keeps its target when that target already names the chosen model.
   If another target names that model on that client, the route uses it.
   Otherwise the app changes the route's own target in place, so settings such
-  as `extra_body` and `omit_body_fields` stay. A target that another route
-  also uses is copied instead, so the other route does not change.
+  as `extra_body` and `omit_body_fields` stay.
+- The app copies a target instead of changing it when another route uses it,
+  or when an earlier role in the same Apply already took it. For example, if
+  you move the efficient model up to Capable and pick a new efficient model,
+  Capable takes the old efficient target, and Efficient gets a copy of that
+  target with the new model.
+- A changed or copied target also keeps its model-specific settings. For
+  example, a target with `omit_body_fields = ["reasoning_effort"]` keeps that
+  setting when it switches from a Claude model to a GPT model. Check these
+  settings after you move a role to another model family.
 - Switching algorithms keeps the route's `id`, `context_window`,
-  `tool_calling`, `reasoning`, and `vision`, removes the old type's settings,
-  and writes the settings the new type requires with the values from the
-  routing docs, such as `confidence_threshold = 0.5`. Edit the file to tune
-  them.
+  `tool_calling`, `reasoning`, and `vision`, and keeps `subagents` when the new
+  algorithm accepts it (`passthrough`, `stage_router`, and `composite`). It
+  removes the old type's other settings and writes the settings the new type
+  requires with the values from the routing docs, such as
+  `confidence_threshold = 0.5`. Edit the file to tune them.
 - Targets that no route uses any more stay in the file.
 
 The window cannot show a custom-mode `llm_classifier` route or a route of
@@ -105,6 +116,11 @@ your login Keychain as "Switchyard model list", with the client's `base_url`
 as the account. Clients with the same `base_url` share the key. Until you
 save one, the window says the key is missing, and you can still type a
 model ID.
+
+The app lists models with the system `curl`. It writes the key to curl's
+stdin, never to its command line, and runs curl with `-q`, so curl ignores
+`~/.curlrc`. Without `-q`, a `verbose` line in that file would print the key
+into the error text that the window shows.
 
 The app uses the Keychain rather than your login shell's environment.
 Reading that environment means starting your shell from the app, which runs

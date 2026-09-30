@@ -54,7 +54,8 @@ pub fn apply(
     Ok(format!("{saved}\n{restarted}"))
 }
 
-/// The server binary installed next to this app, the one its LaunchAgent runs.
+/// Returns the `switchyard-server` installed next to this app, which is the
+/// binary that the server's LaunchAgent runs.
 fn server_binary() -> Result<PathBuf, String> {
     std::env::current_exe()
         .map(|exe| exe.with_file_name("switchyard-server"))
@@ -64,11 +65,14 @@ fn server_binary() -> Result<PathBuf, String> {
 /// Checks `text` with `switchyard-server --dry-run`, then replaces `path`
 /// with it, keeping the old file as a timestamped backup.
 ///
-/// The new text is written to a temporary file next to `path` and renamed
-/// over it, so a reader never sees a half-written config. When the check
-/// fails, nothing is written and the server's error is returned.
+/// The real file is `path`, or the file it points to when `path` is a
+/// symlink. The new text goes to a temporary file next to the real file. The
+/// temporary file is synced to disk and then renamed over the real file, so a
+/// reader never sees a half-written config. When the check fails, the
+/// temporary file is removed, `path` does not change, and the server's error
+/// is returned.
 fn save_checked(binary: &Path, path: &Path, text: &str) -> Result<String, String> {
-    // Replace the file a symlink names, so the link itself stays in place.
+    // Resolve a symlink and replace the file it points to, so the link stays.
     let file =
         std::fs::canonicalize(path).map_err(|error| format!("find {}: {error}", path.display()))?;
     let dir = file.parent().unwrap_or(Path::new("/"));

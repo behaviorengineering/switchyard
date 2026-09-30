@@ -60,8 +60,9 @@ const STATUS_HEIGHT: f64 = 124.0;
 
 define_class!(
     /// Receives every control's action and text change, and queues the
-    /// control's tag for [`Picker::poll`]. Handling events outside AppKit's
-    /// callback keeps the picker's state out of reentrant calls.
+    /// control's tag for [`Picker::poll`]. The picker handles the tags later,
+    /// outside AppKit's callback, so an event that AppKit sends while the
+    /// picker updates its controls only adds a tag and does not reenter it.
     // SAFETY: NSObject has no subclassing requirements, and `ControlTarget`
     // does not implement `Drop`.
     #[unsafe(super(NSObject))]
@@ -169,8 +170,9 @@ pub struct Picker {
     roles: Vec<Role>,
     /// One choice per role, in role order.
     choices: Vec<Choice>,
-    /// The latest choice for each tier on this route. A tier the next
-    /// algorithm lacks stays here, so switching back restores it.
+    /// The latest choice for each tier on this route. When the next algorithm
+    /// has no role for a tier, its choice stays here, so switching back
+    /// restores it. `select_route` clears the map.
     by_tier: HashMap<Tier, Choice>,
     /// Model lists by client name, kept while the app runs.
     listings: HashMap<String, Listing>,
@@ -321,6 +323,7 @@ impl Picker {
 
     /// Switches the algorithm. Each new role starts from the latest choice
     /// for its tier on this route, so the capable model stays the capable one.
+    /// Choices for tiers the new algorithm lacks stay in `by_tier`.
     fn select_algorithm(&mut self, index: usize) {
         self.read_models();
         for (role, choice) in self.roles.iter().zip(&self.choices) {
@@ -491,7 +494,7 @@ impl Picker {
         }
     }
 
-    /// Notes for chosen models that menubar.toml has no price for.
+    /// Returns a note for each chosen model that has no price in menubar.toml.
     fn unpriced_models(&self) -> String {
         let mut notes = String::new();
         let mut seen = Vec::new();

@@ -35,7 +35,8 @@ pub enum ListError {
 }
 
 impl ListError {
-    /// A message for the picker, which always accepts a typed model ID.
+    /// Returns the note the picker shows for this error. The picker always
+    /// accepts a typed model ID, so every note offers that.
     pub fn message(&self) -> String {
         match self {
             Self::NoKey => {
@@ -51,8 +52,8 @@ impl ListError {
     }
 }
 
-/// Lists the client's model IDs, sorted. A client that sends a key and gets
-/// none fails with [`ListError::NoKey`] without a request.
+/// Lists the client's model IDs, sorted. When the client needs a key and
+/// `key` is `None`, returns [`ListError::NoKey`] without sending a request.
 pub fn list(client: &Client, key: Option<&str>) -> Result<Vec<String>, ListError> {
     if sends_key(client) && key.is_none() {
         return Err(ListError::NoKey);
@@ -78,9 +79,10 @@ pub fn matching<'a>(models: &'a [String], query: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// The models endpoint for a client, built the way the server builds its
-/// request URLs: OpenAI clients drop a trailing `/chat/completions` or
-/// `/responses`, and Anthropic clients use `/v1/models`.
+/// Returns the models endpoint for a client. It builds the URL the way the
+/// server builds its request URLs: OpenAI clients drop a trailing
+/// `/chat/completions` or `/responses`, and Anthropic clients use
+/// `/v1/models`.
 pub fn models_url(format: &str, base_url: &str) -> String {
     let (base, query) = match base_url.split_once('?') {
         Some((base, query)) => (base, format!("?{query}")),
@@ -108,8 +110,8 @@ pub fn models_url(format: &str, base_url: &str) -> String {
 ///
 /// A client with `api_key_env` uses that variable when this process has it.
 /// Otherwise a client that sends a key uses the key saved in the Keychain for
-/// its `base_url`. The Keychain is read at most once, so macOS asks at most
-/// once when it needs the user's permission to hand over the key.
+/// its `base_url`. This function reads the Keychain at most once, so macOS
+/// asks at most once when it needs the user's permission to hand over the key.
 pub fn list_all(clients: &[Client]) -> Vec<Result<Vec<String>, ListError>> {
     let mut saved: Option<Option<String>> = None;
     clients
@@ -129,7 +131,8 @@ pub fn list_all(clients: &[Client]) -> Vec<Result<Vec<String>, ListError>> {
         .collect()
 }
 
-/// Whether the server sends a key to this client, so listing needs one too.
+/// Returns whether the server sends this client a key. If it does, listing
+/// the client's models needs a key too.
 fn sends_key(client: &Client) -> bool {
     client.forward_auth || client.api_key_env.is_some()
 }
@@ -170,8 +173,9 @@ pub fn save_key(base_url: &str, key: &str) -> Result<(), String> {
 fn fetch(url: &str, format: &str, key: Option<&str>) -> Result<Vec<String>, ListError> {
     let failed = |error: String| ListError::Failed(error);
     let mut child = Command::new("curl")
-        // `-q` must come first. It skips ~/.curlrc, whose `verbose` would
-        // print the key into the error text the window shows.
+        // curl honors `-q` only as its first argument. `-q` makes curl ignore
+        // ~/.curlrc, where a `verbose` line would print the key into the
+        // error text that the window shows.
         .args([
             "-q",
             "--silent",
@@ -218,7 +222,8 @@ fn fetch(url: &str, format: &str, key: Option<&str>) -> Result<Vec<String>, List
     }
 }
 
-/// Both OpenAI and Anthropic answer `{"data": [{"id": ...}, ...]}`.
+/// Parses the model IDs. OpenAI and Anthropic both answer with
+/// `{"data": [{"id": ...}, ...]}`.
 fn parse_ids(body: &str) -> Result<Vec<String>, String> {
     #[derive(Deserialize)]
     struct Listing {

@@ -16,7 +16,7 @@ mod pricing;
 mod rollup;
 mod summary;
 // Only the macOS picker window calls these. They build on every target so
-// that their tests run in CI, which is not macOS.
+// that their tests also run in CI, which does not run on macOS.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod models;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
