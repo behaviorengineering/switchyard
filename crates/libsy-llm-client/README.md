@@ -241,8 +241,11 @@ fn build_multi_format_client(
   normalize `authorization`, `chatgpt-account-id`, and `x-openai-fedramp`.
   Anthropic backends forward `authorization` or `x-api-key`; they also keep
   `oauth-*` values from `anthropic-beta` and remove other caller-supplied beta values.
-  All backends reachable through a forwarding route must use the same provider.
-  Headers owned by other providers are preserved as application headers.
+  All backends reachable through a forwarding route must accept the same caller
+  credential. An Anthropic backend forwards the caller's `authorization` header
+  unchanged and adds `anthropic-version`, so it can serve OpenAI-format callers when
+  its upstream accepts their bearer token. Headers owned by other providers are
+  preserved as application headers.
 - Per-backend custom headers go in `HttpBackendConfig::extra_headers`. Set credentials with
   `api_key`. OpenAI backends reject `Authorization`; Anthropic backends reject `x-api-key`
   and `anthropic-version`. Header names are case-insensitive.

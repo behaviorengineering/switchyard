@@ -52,7 +52,10 @@ pub struct HttpBackendConfig {
     pub api_key: Option<String>,
     /// Whether this backend forwards the caller's provider credential and application headers.
     ///
-    /// All backends reachable through a forwarding route must use the same provider.
+    /// All backends reachable through a forwarding route must accept the same caller
+    /// credential. An Anthropic backend forwards the caller's `authorization` header
+    /// unchanged, so it can also serve OpenAI-format callers when its upstream accepts
+    /// their bearer token.
     pub forward_auth: bool,
     /// Custom headers added to every outbound call to this backend.
     ///

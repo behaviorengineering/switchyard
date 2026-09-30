@@ -110,7 +110,9 @@ caller's credential to that upstream. OpenAI clients forward `authorization`,
 `chatgpt-account-id`, and `x-openai-fedramp`. Anthropic clients forward
 `authorization` or `x-api-key`. Enable this only for an upstream that should
 receive the caller's login. All backends reachable through the route, including
-efficient and capable targets, must use the same provider. Other application
+efficient and capable targets, must use the same provider, unless a gateway
+accepts one key on every endpoint (see `forward_auth_from` in the
+[TOML schema](reference/toml_schema.md#llm_clientsname)). Other application
 headers are preserved, so they may contain provider-specific credentials. The
 server rejects a forwarding route called through the other provider's API.
 

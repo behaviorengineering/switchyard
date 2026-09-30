@@ -7,6 +7,7 @@ use std::error::Error;
 use std::sync::Arc;
 
 use libsy::{Algorithm, LibsyError, RoutingOutcome, RuntimeModels};
+use serde::Deserialize;
 use serde_json::Value;
 use switchyard_llm_client::{AuxiliaryOperation, ClientRouter, RunObserver, TranslatingLlmClient};
 use switchyard_protocol::{LlmClientError, ModelId, Request, Response, WireFormat};
@@ -31,7 +32,10 @@ pub struct ModelCapabilities {
 }
 
 /// Caller credential family required by a forwarded-auth route.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+///
+/// Configuration spells the variants `anthropic` and `openai`, matching [`Self::as_str`].
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
 pub enum CallerAuthKind {
     Anthropic,
     OpenAi,

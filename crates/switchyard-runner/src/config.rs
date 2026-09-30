@@ -385,7 +385,7 @@ impl DeploymentConfig {
                 ))
             })?;
             if client_config.forward_auth {
-                let target_auth = client_config.format.caller_auth_kind();
+                let target_auth = client_config.forwarded_caller_auth();
                 if caller_auth.is_some_and(|kind| kind != target_auth) {
                     return Err(RunnerError::configuration(format!(
                         "route {route_name} cannot forward both Anthropic and OpenAI caller credentials"
@@ -572,12 +572,22 @@ struct LlmClientConfig {
     api_key_env: Option<String>,
     #[serde(default)]
     forward_auth: bool,
+    /// Caller API family whose credential this client forwards. Unset uses the family of `format`.
+    forward_auth_from: Option<CallerAuthKind>,
     #[serde(default)]
     extra_headers: BTreeMap<String, String>,
     #[serde(default = "default_max_retries")]
     max_retries: u32,
     /// Deadline in milliseconds for all attempts and the complete response. Unset is unbounded.
     timeout_ms: Option<u64>,
+}
+
+impl LlmClientConfig {
+    /// Returns the caller credential family this client sends upstream when it forwards auth.
+    fn forwarded_caller_auth(&self) -> CallerAuthKind {
+        self.forward_auth_from
+            .unwrap_or(self.format.caller_auth_kind())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -668,6 +678,22 @@ fn build_backend(
         return Err(RunnerError::configuration(format!(
             "llm client {client_name} cannot set both forward_auth and api_key_env"
         )));
+    }
+    if let Some(caller_auth) = config.forward_auth_from {
+        if !config.forward_auth {
+            return Err(RunnerError::configuration(format!(
+                "llm client {client_name} sets forward_auth_from without forward_auth = true"
+            )));
+        }
+        // OpenAI-format upstreams read the credential only from `authorization`, and
+        // Anthropic callers often send `x-api-key` instead.
+        if caller_auth == CallerAuthKind::Anthropic
+            && config.format.caller_auth_kind() == CallerAuthKind::OpenAi
+        {
+            return Err(RunnerError::configuration(format!(
+                "llm client {client_name} cannot set forward_auth_from = \"anthropic\"; only anthropic_messages clients can forward Anthropic caller credentials"
+            )));
+        }
     }
     let api_key = config
         .api_key_env
@@ -1895,6 +1921,86 @@ confidence_threshold = 0.5
                     .contains(&format!("extra_headers cannot set \"{header}\""))
             );
         }
+    }
+
+    // One route whose judge uses a Responses client and whose answers use a Messages client.
+    fn mixed_forwarding_config(responses_auth: &str, messages_auth: &str) -> String {
+        format!(
+            r#"
+schema_version = 1
+
+[llm_clients.responses]
+format = "openai_responses"
+base_url = "https://gateway.example.test/v1"
+{responses_auth}
+
+[llm_clients.messages]
+format = "anthropic_messages"
+base_url = "https://gateway.example.test/v1"
+{messages_auth}
+
+[targets.judge]
+id = "judge/model"
+llm_client = "responses"
+
+[targets.capable]
+id = "capable/model"
+llm_client = "messages"
+
+[targets.efficient]
+id = "efficient/model"
+llm_client = "messages"
+
+[routes.hub]
+id = "switchyard/hub"
+type = "llm_classifier"
+classifier_target = "judge"
+strong_target = "capable"
+weak_target = "efficient"
+base_threshold = 0.5
+"#
+        )
+    }
+
+    #[test]
+    fn forward_auth_from_opts_a_route_into_mixed_formats() -> RunnerResult<()> {
+        const OPT_IN: &str = "forward_auth = true\nforward_auth_from = \"openai\"";
+        let runner = runner_from_toml(&mixed_forwarding_config("forward_auth = true", OPT_IN))?;
+        assert_eq!(
+            runner.route("switchyard/hub").and_then(Route::caller_auth),
+            Some(CallerAuthKind::OpenAi)
+        );
+
+        let cases = [
+            (
+                "forward_auth = true",
+                "forward_auth = true",
+                "route hub cannot forward both Anthropic and OpenAI caller credentials",
+            ),
+            (
+                "forward_auth = true",
+                "forward_auth_from = \"openai\"",
+                "llm client messages sets forward_auth_from without forward_auth = true",
+            ),
+            (
+                "forward_auth = true",
+                "forward_auth = true\nforward_auth_from = \"azure\"",
+                "unknown variant `azure`, expected `anthropic` or `openai`",
+            ),
+            (
+                "forward_auth = true\nforward_auth_from = \"anthropic\"",
+                OPT_IN,
+                "llm client responses cannot set forward_auth_from = \"anthropic\"",
+            ),
+        ];
+        for (responses_auth, messages_auth, expected) in cases {
+            let error = error_message(&mixed_forwarding_config(responses_auth, messages_auth));
+            assert!(
+                error.contains(expected),
+                "expected {expected:?}, got: {error}"
+            );
+        }
+        Ok(())
     }
 
     const ADVISOR_CONFIG: &str = r#"

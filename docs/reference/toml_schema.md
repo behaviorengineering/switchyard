@@ -51,7 +51,8 @@ route reaches no upstream. A file without a `[targets]` table is rejected with
 | `format` | Yes | — | `openai_chat`, `openai_responses`, or `anthropic_messages`. |
 | `base_url` | Yes | — | Upstream base URL. |
 | `api_key_env` | No | unset | Name of the environment variable holding the key. Omit to send no authentication. |
-| `forward_auth` | No | `false` | Forward the caller's provider credential and application headers. All backends reachable through the route must use the same provider. |
+| `forward_auth` | No | `false` | Forward the caller's provider credential and application headers. All forwarding clients reachable through the route must accept the same caller credential. |
+| `forward_auth_from` | No | matches `format` | Caller API whose credential a forwarding client accepts: `openai` for Chat Completions and Responses callers, `anthropic` for Messages callers. Set `openai` on an `anthropic_messages` client whose upstream accepts the same bearer token on every endpoint. Requires `forward_auth = true`. |
 | `extra_headers` | No | `{}` | Custom HTTP headers sent to the model server. Set credentials with `api_key_env` or `forward_auth`; the server rejects headers owned by the selected auth mode. Header names are case-insensitive. |
 | `max_retries` | No | `2` | Retry budget, `0`–`10`. |
 | `timeout_ms` | No | unset | Deadline in milliseconds for all attempts, retry delays, and the complete response, including stream reads. Must be at least `1`. Unset leaves the wait unbounded. |
@@ -89,13 +90,45 @@ values.
 
 This setting gives `base_url` the caller's login. Enable it only when that
 upstream should receive the credential, and use HTTPS unless the upstream runs
-on loopback. All backends reachable through the route must use the same
-provider because other application headers are preserved and may contain
-provider-specific credentials. Forwarding clients do not follow HTTP redirects.
-Check every forwarding client used by a route, including classifier and judge
-targets. The server rejects an Anthropic forwarding route called through an
-OpenAI endpoint, or an OpenAI forwarding route called through an Anthropic
-endpoint, before it calls an upstream.
+on loopback. All forwarding clients reachable through the route must accept the
+same caller credential because other application headers are preserved and may
+contain provider-specific credentials. Forwarding clients do not follow HTTP
+redirects. Check every forwarding client used by a route, including classifier
+and judge targets. The server rejects an Anthropic forwarding route called
+through an OpenAI endpoint, or an OpenAI forwarding route called through an
+Anthropic endpoint, before it calls an upstream.
+
+By default, one route cannot forward both an OpenAI and an Anthropic caller
+credential. The config check fails with
+`route <name> cannot forward both Anthropic and OpenAI caller credentials`.
+Some OpenAI-compatible gateways, such as a LiteLLM proxy, accept one API key as
+`Authorization: Bearer` on `/v1/chat/completions`, `/v1/responses`, and
+`/v1/messages`. To send some targets through `/v1/messages` on such a gateway
+while other targets use an OpenAI format, set `forward_auth_from = "openai"` on
+the `anthropic_messages` client:
+
+```toml
+[llm_clients.gateway_responses]
+format = "openai_responses"
+base_url = "https://gateway.example.com/v1"
+forward_auth = true
+
+[llm_clients.gateway_messages]
+format = "anthropic_messages"
+base_url = "https://gateway.example.com/v1"
+forward_auth = true
+forward_auth_from = "openai"
+```
+
+The Anthropic client then sends the caller's `authorization` header unchanged
+and adds `anthropic-version`. The route accepts `/v1/chat/completions` and
+`/v1/responses` callers and still returns `400` to `/v1/messages` callers. Point
+both clients at the same gateway, because the Anthropic client also receives the
+caller's other application headers. The server rejects `forward_auth_from`
+without `forward_auth = true`. It also rejects `forward_auth_from = "anthropic"`
+on `openai_chat` and `openai_responses` clients: OpenAI-format upstreams read
+the credential only from `authorization`, and Anthropic callers often send
+`x-api-key` instead.
 
 ## `[targets.<name>]`
 

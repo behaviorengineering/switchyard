@@ -3274,6 +3274,147 @@ target = "openai"
     Ok(())
 }
 
+/// A local gateway that serves Responses and Messages under one base URL and one key.
+/// It records the credential headers each call received. The Responses judge always
+/// picks the efficient tier.
+async fn upstream_gateway_records_auth(
+    State(calls): State<Arc<Mutex<Vec<Value>>>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> HttpResponse {
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    calls.lock().await.push(json!({
+        "path": uri.path(),
+        "authorization": header("authorization"),
+        "anthropic_version": header("anthropic-version"),
+    }));
+    let model = body["model"].as_str().unwrap_or_default();
+    if uri.path() == "/v1/responses" {
+        let verdict = json!({
+            "crux": "bounded task", "primary_rule": "SUP-1",
+            "capability_boundary": "supported", "p_solve": 0.9,
+        });
+        return Json(responses_body("resp_judge", model, &verdict.to_string())).into_response();
+    }
+    Json(json!({
+        "id": "msg_gateway", "type": "message", "role": "assistant", "model": model,
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn", "stop_sequence": null,
+        "usage": {"input_tokens": 1, "output_tokens": 1}
+    }))
+    .into_response()
+}
+
+#[tokio::test]
+async fn forward_auth_from_sends_one_openai_login_to_both_formats() -> TestResult {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let gateway = Router::new()
+        .route("/v1/responses", post(upstream_gateway_records_auth))
+        .route("/v1/messages", post(upstream_gateway_records_auth))
+        .with_state(Arc::clone(&calls));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}/v1", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, gateway).await });
+    let state = load_test_config(&format!(
+        r#"
+schema_version = 1
+
+[llm_clients.gateway_responses]
+format = "openai_responses"
+base_url = "{base_url}"
+forward_auth = true
+max_retries = 0
+
+[llm_clients.gateway_messages]
+format = "anthropic_messages"
+base_url = "{base_url}"
+forward_auth = true
+forward_auth_from = "openai"
+max_retries = 0
+
+[targets.judge]
+id = "model/judge"
+llm_client = "gateway_responses"
+
+[targets.capable]
+id = "model/capable"
+llm_client = "gateway_messages"
+
+[targets.efficient]
+id = "model/efficient"
+llm_client = "gateway_messages"
+
+[routes.hub]
+id = "switchyard/hub"
+type = "llm_classifier"
+classifier_target = "judge"
+strong_target = "capable"
+weak_target = "efficient"
+base_threshold = 0.5
+"#
+    ))?;
+    let app = build_switchyard_router(state);
+    let bearer = [("authorization", "Bearer gateway-key")];
+
+    for (path, body) in [
+        (
+            "/v1/chat/completions",
+            json!({"model": "switchyard/hub", "messages": [{"role": "user", "content": "hello"}]}),
+        ),
+        (
+            "/v1/responses",
+            json!({"model": "switchyard/hub", "input": "hello"}),
+        ),
+    ] {
+        let response = send_with_headers(&app, "POST", path, Some(body), &bearer).await?;
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "{path}: {}",
+            response.text()?
+        );
+        assert_eq!(
+            response
+                .headers
+                .get("x-model-router-selected-model")
+                .and_then(|value| value.to_str().ok()),
+            Some("model/efficient")
+        );
+    }
+    let judge = json!({
+        "path": "/v1/responses", "authorization": "Bearer gateway-key", "anthropic_version": null
+    });
+    let answer = json!({
+        "path": "/v1/messages", "authorization": "Bearer gateway-key", "anthropic_version": "2023-06-01"
+    });
+    assert_eq!(
+        *calls.lock().await,
+        [judge.clone(), answer.clone(), judge, answer]
+    );
+
+    // The route forwards an OpenAI login, so Anthropic Messages callers are still refused.
+    let wrong_api = send_with_headers(
+        &app,
+        "POST",
+        "/v1/messages",
+        Some(json!({
+            "model": "switchyard/hub",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "hello"}]
+        })),
+        &bearer,
+    )
+    .await?;
+    assert_eq!(wrong_api.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        wrong_api.json()?["error"]["message"],
+        "route switchyard/hub forwards an OpenAI login; call it through /v1/chat/completions or /v1/responses"
+    );
+    assert_eq!(calls.lock().await.len(), 4);
+    Ok(())
+}
+
 #[tokio::test]
 async fn routes_dispatch_and_discovery_endpoints_are_stable() -> TestResult {
     let (upstream, app) = test_app(&[
