@@ -3287,6 +3287,8 @@ async fn upstream_gateway_records_auth(
     calls.lock().await.push(json!({
         "path": uri.path(),
         "authorization": header("authorization"),
+        "x_api_key": header("x-api-key"),
+        "chatgpt_account_id": header("chatgpt-account-id"),
         "anthropic_version": header("anthropic-version"),
     }));
     let model = body["model"].as_str().unwrap_or_default();
@@ -3355,7 +3357,10 @@ base_threshold = 0.5
 "#
     ))?;
     let app = build_switchyard_router(state);
-    let bearer = [("authorization", "Bearer gateway-key")];
+    let bearer = [
+        ("authorization", "Bearer gateway-key"),
+        ("chatgpt-account-id", "account-1"),
+    ];
 
     for (path, body) in [
         (
@@ -3382,11 +3387,15 @@ base_threshold = 0.5
             Some("model/efficient")
         );
     }
+    // The Messages call gets the caller's bearer token unchanged, no `x-api-key`, and
+    // the caller's other application headers.
     let judge = json!({
-        "path": "/v1/responses", "authorization": "Bearer gateway-key", "anthropic_version": null
+        "path": "/v1/responses", "authorization": "Bearer gateway-key", "x_api_key": null,
+        "chatgpt_account_id": "account-1", "anthropic_version": null
     });
     let answer = json!({
-        "path": "/v1/messages", "authorization": "Bearer gateway-key", "anthropic_version": "2023-06-01"
+        "path": "/v1/messages", "authorization": "Bearer gateway-key", "x_api_key": null,
+        "chatgpt_account_id": "account-1", "anthropic_version": "2023-06-01"
     });
     assert_eq!(
         *calls.lock().await,
