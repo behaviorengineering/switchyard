@@ -354,7 +354,7 @@ impl ServerConfig {
                     .collect()
             })
             .unwrap_or_default();
-        let references = self.target_references();
+        let mut references = self.target_references();
 
         let mut doc = self.doc.clone();
         let mut names = Vec::with_capacity(roles.len());
@@ -375,7 +375,7 @@ impl ServerConfig {
             };
             names.push(choose_target(
                 &mut doc,
-                &references,
+                &mut references,
                 route,
                 role,
                 &choice,
@@ -452,10 +452,11 @@ impl ServerConfig {
 }
 
 /// Picks or writes the target that serves `choice` for one role, and returns
-/// its name.
+/// its name. Reusing a target counts as one more reference to it, so a later
+/// role in the same edit copies that target instead of changing it in place.
 fn choose_target(
     doc: &mut DocumentMut,
-    references: &HashMap<&str, usize>,
+    references: &mut HashMap<&str, usize>,
     route: &str,
     role: &Role,
     choice: &Choice,
@@ -477,6 +478,9 @@ fn choose_target(
         .iter()
         .find(|(_, target)| names_choice(target, choice))
     {
+        if let Some(count) = references.get_mut(name) {
+            *count += 1;
+        }
         return Ok(name.to_string());
     }
     if let Some(name) = existing
@@ -688,6 +692,23 @@ confidence_threshold = 0.5
             .expect("parse")
             .edit(route, algorithm(kind), choices)
             .expect("edit")
+    }
+
+    #[test]
+    fn a_target_one_role_reuses_is_not_changed_for_another_role() {
+        // Capable moves to the efficient model, and Efficient to a new one.
+        let chosen = [
+            choice("hub", "gpt-5.6-terra"),
+            choice("hub_chat", "claude-sonnet-5"),
+            choice("hub", "gpt-5.6-luna"),
+        ];
+
+        let edited = edit(HUB, "hub", "composite", &chosen);
+
+        assert_eq!(
+            ServerConfig::parse(&edited).expect("parse").choices("hub"),
+            chosen
+        );
     }
 
     #[test]
