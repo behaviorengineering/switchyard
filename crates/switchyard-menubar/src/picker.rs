@@ -290,6 +290,8 @@ impl Picker {
     fn select_route(&mut self) {
         self.by_tier.clear();
         let (Some(config), Some(route)) = (&self.config, self.routes.get(self.route)) else {
+            self.roles.clear();
+            self.choices.clear();
             return;
         };
         match config.algorithm(&route.key) {
