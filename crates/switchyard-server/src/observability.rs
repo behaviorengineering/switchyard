@@ -48,6 +48,21 @@ pub fn flush_observability() {
 }
 
 /// Creates the server request span with any incoming W3C trace context as its parent.
+/// Returns the W3C trace id for the active span, if any.
+pub fn current_trace_id() -> Option<String> {
+    use opentelemetry::trace::TraceContextExt;
+    use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+    let span = tracing::Span::current();
+    let context = span.context();
+    let otel_span = context.span();
+    let span_context = otel_span.span_context();
+    if !span_context.is_valid() {
+        return None;
+    }
+    Some(span_context.trace_id().to_string())
+}
+
 pub(crate) fn request_span(headers: &HeaderMap) -> tracing::Span {
     let parent = TraceContextPropagator::new().extract(&HeaderExtractor(headers));
     let span = tracing::info_span!(
@@ -106,34 +121,32 @@ pub(crate) fn resource() -> Resource {
 fn initialize() -> Result<Observability, String> {
     metrics::registry()?;
 
-    let tracer_provider = otlp_enabled("TRACES")
-        .then(build_tracer_provider)
-        .transpose()?;
+    let tracer_provider = if otlp_enabled("TRACES") {
+        build_tracer_provider()?
+    } else {
+        SdkTracerProvider::builder()
+            .with_resource(resource())
+            .build()
+    };
     let filter = log_filter()?;
     let format = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_writer(std::io::stderr)
         .with_filter(filter);
+    let tracer = tracer_provider.tracer("switchyard");
+    tracing_subscriber::registry()
+        .with(format)
+        .with(
+            tracing_opentelemetry::layer()
+                .with_tracer(tracer)
+                .with_filter(log_filter()?),
+        )
+        .try_init()
+        .map_err(|error| format!("failed to initialize tracing: {error}"))?;
 
-    if let Some(provider) = &tracer_provider {
-        let tracer = provider.tracer("switchyard");
-        tracing_subscriber::registry()
-            .with(format)
-            .with(
-                tracing_opentelemetry::layer()
-                    .with_tracer(tracer)
-                    .with_filter(log_filter()?),
-            )
-            .try_init()
-            .map_err(|error| format!("failed to initialize tracing: {error}"))?;
-    } else {
-        tracing_subscriber::registry()
-            .with(format)
-            .try_init()
-            .map_err(|error| format!("failed to initialize tracing: {error}"))?;
-    }
-
-    Ok(Observability { tracer_provider })
+    Ok(Observability {
+        tracer_provider: Some(tracer_provider),
+    })
 }
 
 fn log_filter() -> Result<EnvFilter, String> {

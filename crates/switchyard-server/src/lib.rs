@@ -4,6 +4,7 @@
 //! Rust HTTP server for libsy algorithms.
 
 pub mod config;
+mod failure_dump;
 mod metrics;
 mod observability;
 mod response;
@@ -30,6 +31,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::extract::Path;
 use axum::{Extension, Json, Router};
 use axum_server::tls_rustls::RustlsConfig;
 use libsy::{Algorithm, LibsyError, RunObservation, RunObserver};
@@ -37,6 +39,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use switchyard_llm_client::TranslatingLlmClient;
+use switchyard_llm_client::attempt_log;
 use switchyard_protocol::{Context, Decision, LlmClientError, Metadata, Request, Usage};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::task;
@@ -47,6 +50,7 @@ use switchyard_translation::{WireFormat, decode_request};
 use crate::response::into_http_response;
 use crate::stats::{StatsAccumulator, StatsSnapshot, prefix_probe, tracking_enabled_from_env};
 
+pub use failure_dump::configure_failure_dump_dir;
 pub use observability::{flush_observability, initialize_observability};
 
 /// Default TCP listen backlog used by the Rust server.
@@ -453,7 +457,8 @@ pub fn build_switchyard_router(state: ServerState) -> Router {
         .route("/v1/stats", get(get_stats))
         .route("/v1/stats/reset", post(reset_stats))
         .route("/metrics", get(prometheus_metrics))
-        .route("/health", get(health));
+        .route("/health", get(health))
+        .route("/debug/failures/{trace_id}", get(get_failure_dump));
     if state.routing_log.is_some() {
         router = router.route("/v1/routing/session-stats", get(get_session_stats));
     }
@@ -555,9 +560,15 @@ async fn handle_endpoint(
     wire_format: WireFormat,
 ) -> Response {
     let span = observability::request_span(&headers);
-    handle_endpoint_inner(state, started, headers, body, wire_format)
-        .instrument(span)
-        .await
+    attempt_log::scope(async move {
+        handle_endpoint_inner(state, started, headers, body, wire_format).await
+    })
+    .instrument(span)
+    .await
+}
+
+async fn get_failure_dump(Path(trace_id): Path<String>) -> Response {
+    failure_dump::get_failure_dump(trace_id).await
 }
 
 async fn handle_endpoint_inner(
@@ -607,6 +618,13 @@ async fn handle_endpoint_inner(
     };
     let response = render_error_response(response, wire_format);
     metrics::record_client_response(response.status().as_u16());
+    if response.status().is_client_error() || response.status().is_server_error() {
+        let route_model = request_log.requested_model.clone().unwrap_or_default();
+        let attempts = attempt_log::take_attempts();
+        if let Some(trace_id) = observability::current_trace_id() {
+            failure_dump::write_upstream_exhausted(&trace_id, &route_model, attempts);
+        }
+    }
     request_log.emit(&response);
     response
 }

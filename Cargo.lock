@@ -2319,6 +2319,7 @@ dependencies = [
  "httpdate",
  "opentelemetry",
  "reqwest",
+ "serde",
  "serde_json",
  "switchyard-protocol",
  "switchyard-translation",

@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 use switchyard_llm_client::{Backend, HttpBackendConfig, ModelConfig, TranslatingLlmClient};
 use switchyard_protocol::RoutedLlmClient;
 use switchyard_server::config::load_server_state;
-use switchyard_server::{ServerState, build_switchyard_router};
+use switchyard_server::{
+    ServerState, build_switchyard_router, configure_failure_dump_dir, initialize_observability,
+};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -74,6 +76,13 @@ async fn upstream_chat(
     Json(body): Json<Value>,
 ) -> HttpResponse {
     calls.lock().await.push(body.clone());
+    if body["messages"][0]["content"] == "rate-limit" {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": {"message": "rate limited"}})),
+        )
+            .into_response();
+    }
     if body["messages"][0]["content"] == "fail" {
         return (
             StatusCode::IM_A_TEAPOT,
@@ -1628,6 +1637,90 @@ async fn unavailable_target_fails_over_across_endpoints_and_stops_when_exhausted
             .collect::<Vec<_>>(),
         ["model/weak", "model/strong"]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failure_dump_endpoint_after_retry_exhaustion() -> TestResult {
+    static OBS: std::sync::Once = std::sync::Once::new();
+    OBS.call_once(|| {
+        let _ = initialize_observability();
+    });
+
+    let dump_dir = tempfile::tempdir()?;
+    configure_failure_dump_dir(dump_dir.path().to_path_buf());
+
+    let upstream = MockUpstream::start().await?;
+    let state = load_test_config(&format!(
+        r#"
+schema_version = 1
+
+[llm_clients.mock]
+format = "openai_chat"
+base_url = "{base_url}"
+max_retries = 2
+
+[targets.only]
+id = "model/a"
+llm_client = "mock"
+
+[routes.passthrough]
+id = "{ROUTE_MODEL}"
+type = "passthrough"
+target = "only"
+"#,
+        base_url = upstream.base_url,
+    ))?;
+    let app = build_switchyard_router(state);
+
+    const TRACE_ID: &str = "2efd44e46ff342b49d070a2a3ba933e5";
+    let traceparent = format!("00-{TRACE_ID}-00f067aa0ba902b7-01");
+
+    let response = send_with_headers(
+        &app,
+        "POST",
+        "/v1/chat/completions",
+        Some(json!({
+            "model": ROUTE_MODEL,
+            "messages": [{"role": "user", "content": "rate-limit"}]
+        })),
+        &[("traceparent", &traceparent)],
+    )
+    .await?;
+    assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
+
+    let dump = send(
+        &app,
+        "GET",
+        &format!("/debug/failures/{TRACE_ID}"),
+        None,
+    )
+    .await?;
+    assert_eq!(dump.status, StatusCode::OK);
+    let body = dump.json()?;
+    assert_eq!(body["trace_id"], TRACE_ID);
+    assert_eq!(body["reason"], "upstream_exhausted");
+    assert_eq!(body["route_model"], ROUTE_MODEL);
+    let attempts = body["attempts"].as_array().expect("attempts array");
+    assert_eq!(attempts.len(), 3, "max_retries=2 yields three upstream attempts");
+    assert!(
+        attempts
+            .iter()
+            .all(|row| row["http_status"] == 429 && row["model"] == "model/a"),
+        "attempts: {attempts:?}"
+    );
+
+    let bad = send(&app, "GET", "/debug/failures/not-hex", None).await?;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+
+    let missing = send(
+        &app,
+        "GET",
+        "/debug/failures/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        None,
+    )
+    .await?;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
     Ok(())
 }
 

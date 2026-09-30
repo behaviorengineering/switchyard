@@ -11,12 +11,14 @@
 //! back to a [`switchyard_protocol::Response`] — supporting both buffered and
 //! streamed responses.
 
+pub mod attempt_log;
 pub mod backend;
 pub mod client;
 pub mod error;
 pub mod metrics;
 pub mod raw;
 
+pub use attempt_log::UpstreamAttemptRecord;
 pub use backend::{Backend, DEFAULT_MAX_RETRIES, HttpBackendConfig};
 pub use client::{ModelConfig, TranslatingLlmClient};
 pub use error::{LlmClientError, Result};

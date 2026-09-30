@@ -23,6 +23,7 @@ use tracing::Instrument;
 
 use crate::backend::Backend;
 use crate::error::{LlmClientError, Result};
+use crate::attempt_log::{self, UpstreamAttemptRecord};
 use crate::metrics::{is_retryable_http_status, record_upstream_attempt};
 use crate::raw::RawResponse;
 
@@ -254,11 +255,22 @@ impl TranslatingLlmClient {
                         span.record("status_code", status);
                     }
                     span.record("will_retry", will_retry);
+                    let delay = if will_retry {
+                        retry_delay(attempt, failure.retry_after)
+                    } else {
+                        Duration::ZERO
+                    };
+                    attempt_log::record(UpstreamAttemptRecord {
+                        attempt: attempt + 1,
+                        http_status: failure.status,
+                        will_retry,
+                        retry_delay_ms: duration_millis(delay),
+                        model: model.to_string(),
+                    });
                     if !will_retry {
                         return Err(failure.error);
                     }
 
-                    let delay = retry_delay(attempt, failure.retry_after);
                     span.record("retry_delay_ms", duration_millis(delay));
                     // Close the attempt span before sleeping so backoff is not attempt latency.
                     drop(span);
