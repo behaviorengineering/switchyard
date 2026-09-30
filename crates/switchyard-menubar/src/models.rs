@@ -166,7 +166,15 @@ pub fn save_key(base_url: &str, key: &str) -> Result<(), String> {
 fn fetch(url: &str, format: &str, key: Option<&str>) -> Result<Vec<String>, ListError> {
     let failed = |error: String| ListError::Failed(error);
     let mut child = Command::new("curl")
-        .args(["--silent", "--show-error", "--max-time", TIMEOUT_SECONDS])
+        // `-q` must come first. It skips ~/.curlrc, whose `verbose` would
+        // print the key into the error text the window shows.
+        .args([
+            "-q",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            TIMEOUT_SECONDS,
+        ])
         // Read request headers from stdin, one per line.
         .args(["--header", "@-"])
         .args(["--write-out", "\n%{http_code}", url])
