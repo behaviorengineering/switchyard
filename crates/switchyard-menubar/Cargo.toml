@@ -27,3 +27,7 @@ objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 security-framework = "3"
 tray-icon = "0.25"
+
+[dev-dependencies]
+# Tests check edited configs with the parser the server runs.
+switchyard-runner.workspace = true

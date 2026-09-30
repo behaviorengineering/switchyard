@@ -687,11 +687,38 @@ confidence_threshold = 0.5
             .expect("known algorithm")
     }
 
+    /// Edits the config and checks the result with the server's parser.
     fn edit(text: &str, route: &str, kind: &str, choices: &[Choice]) -> String {
-        ServerConfig::parse(text)
+        let edited = ServerConfig::parse(text)
             .expect("parse")
             .edit(route, algorithm(kind), choices)
-            .expect("edit")
+            .expect("edit");
+        if let Err(error) = switchyard_runner::Runner::from_toml(&edited) {
+            panic!("the server rejects the edited config: {error}\n{edited}");
+        }
+        edited
+    }
+
+    #[test]
+    fn every_algorithm_writes_a_config_the_server_accepts() {
+        let hub = ServerConfig::parse(HUB).expect("parse");
+        let models = [
+            choice("hub", "gpt-5.6-terra"),
+            choice("hub", "gpt-5.6-sol"),
+            choice("hub_chat", "claude-sonnet-5"),
+        ];
+        for algorithm in ALGORITHMS {
+            let roles = hub.roles("hub", algorithm).len();
+
+            let edited = edit(HUB, "hub", algorithm.kind, &models[3 - roles..]);
+
+            let config = ServerConfig::parse(&edited).expect("parse");
+            assert_eq!(
+                config.algorithm("hub").map(|a| a.kind),
+                Some(algorithm.kind)
+            );
+            assert_eq!(config.choices("hub"), models[3 - roles..]);
+        }
     }
 
     #[test]
@@ -821,20 +848,28 @@ confidence_threshold = 0.5
     }
 
     #[test]
-    fn rejects_a_role_without_a_model() {
-        let error = ServerConfig::parse(HUB)
-            .expect("parse")
-            .edit(
-                "hub",
-                algorithm("composite"),
-                &[
-                    choice("hub", "gpt-5.6-terra"),
-                    choice("hub", " "),
-                    choice("hub", "gpt-5.6-luna"),
-                ],
-            )
-            .expect_err("empty model");
+    fn rejects_a_missing_model_or_an_unknown_client() {
+        let config = ServerConfig::parse(HUB).expect("parse");
+        for (capable, expected) in [
+            (choice("hub", " "), "Choose a model for Capable."),
+            (
+                choice("typo", "gpt-5.6-sol"),
+                "The config has no llm client typo.",
+            ),
+        ] {
+            let error = config
+                .edit(
+                    "hub",
+                    algorithm("composite"),
+                    &[
+                        choice("hub", "gpt-5.6-terra"),
+                        capable,
+                        choice("hub", "gpt-5.6-luna"),
+                    ],
+                )
+                .expect_err("invalid choice");
 
-        assert_eq!(error, "Choose a model for Capable.");
+            assert_eq!(error, expected);
+        }
     }
 }
