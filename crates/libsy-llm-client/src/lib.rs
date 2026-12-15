@@ -20,6 +20,7 @@
 //! answer call from the routing outcome when needed. A host that just wants the answer does not
 //! have to drive the step stream itself.
 
+pub mod attempt_log;
 pub mod backend;
 pub mod client;
 pub mod error;
@@ -33,6 +34,7 @@ mod responses_reasoning;
 pub mod run;
 mod system_one;
 
+pub use attempt_log::UpstreamAttemptRecord;
 pub use backend::{Backend, DEFAULT_MAX_RETRIES, HttpBackendConfig};
 pub use client::{AuxiliaryOperation, ModelConfig, TranslatingLlmClient};
 pub use error::{LlmClientError, Result};

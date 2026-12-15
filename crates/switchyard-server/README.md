@@ -418,4 +418,15 @@ since the duration describes the router rather than the target it chose; a routi
 an outcome records nothing. Its buckets start at 0.1 ms via a view in the server; the SDK defaults
 start at 5 ms.
 
+## Failure dumps and OTLP
+
+When a routed request finishes with an HTTP 4xx or 5xx, the server writes a JSON document under
+`SWITCHYARD_FAILURE_DUMP_DIR` (default `logs/inference-failures/<trace_id>.json`) with upstream
+retry attempts. Fetch the same file over HTTP with `GET /debug/failures/{trace_id}` (32 lowercase
+hex characters). Retention follows `SWITCHYARD_FAILURE_DUMP_MAX_FILES` (default `20`) and
+`SWITCHYARD_FAILURE_DUMP_MAX_AGE_HOURS` (default `48`).
+
+OpenTelemetry exports use the standard `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_SERVICE_NAME`
+variables when set.
+
 See [CONFIGURATION.md](CONFIGURATION.md) to add an LLM client, target, or algorithm.

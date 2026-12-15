@@ -24,6 +24,7 @@ use switchyard_translation::{TranslationError, WireFormat, decode_stream};
 use tokio::time::Instant;
 use tracing::Instrument;
 
+use crate::attempt_log::{self, UpstreamAttemptRecord};
 use crate::backend::{Backend, openai_url};
 use crate::error::{LlmClientError, Result};
 use crate::metrics;
@@ -530,6 +531,18 @@ impl TranslatingLlmClient {
                         span.record("status_code", status.as_u16());
                     }
                     span.record("will_retry", will_retry);
+                    let delay = if will_retry && !retry_without_template {
+                        retry_delay(attempt, failure.retry_after)
+                    } else {
+                        Duration::ZERO
+                    };
+                    attempt_log::record(UpstreamAttemptRecord {
+                        attempt: attempt + 1,
+                        http_status: failure.status.map(|status| status.as_u16()),
+                        will_retry,
+                        retry_delay_ms: duration_millis(delay),
+                        model: target_name.to_string(),
+                    });
                     if !will_retry {
                         return Err(failure.error);
                     }
@@ -542,7 +555,6 @@ impl TranslatingLlmClient {
                         span.record("retry_delay_ms", 0_u64);
                         continue;
                     }
-                    let delay = retry_delay(attempt, failure.retry_after);
                     span.record("retry_delay_ms", duration_millis(delay));
                     // Close the attempt span before sleeping so backoff is not attempt latency.
                     drop(span);
