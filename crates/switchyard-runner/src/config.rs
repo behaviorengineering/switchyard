@@ -667,6 +667,27 @@ impl DeploymentConfig {
             .collect()
     }
 
+    fn upstream_bearers(&self, names: &BTreeSet<&str>) -> RunnerResult<HashMap<ModelId, String>> {
+        let mut bearers = HashMap::new();
+        for name in names {
+            let Some(target) = self.targets.get(*name) else {
+                continue;
+            };
+            let Some(variable) = self
+                .llm_clients
+                .get(&target.llm_client)
+                .and_then(|client| client.api_key_env.as_deref())
+            else {
+                continue;
+            };
+            bearers.insert(
+                ModelId::from((*name).to_string()),
+                read_api_key(&format!("llm client {}", target.llm_client), variable)?,
+            );
+        }
+        Ok(bearers)
+    }
+
     fn decision_target(&self, name: &str) -> Option<DecisionTarget> {
         let target = self.targets.get(name)?;
         let client = self.llm_clients.get(&target.llm_client)?;
@@ -884,11 +905,13 @@ impl DeploymentConfig {
                         .map(String::as_str),
                 );
             }
+            let bearers = self.upstream_bearers(&target_names)?;
             let route_targets = target_names
                 .into_iter()
                 .filter_map(|name| self.decision_target(name))
                 .collect();
             let mut route = Route::from_lane(standard, caller_auth, capabilities, route_targets)
+                .with_upstream_bearers(bearers)
                 .with_infra(config.infra.clone());
             if let Some(eligibility) = &config.eligibility {
                 let policy = EligibilityPolicy::new(
