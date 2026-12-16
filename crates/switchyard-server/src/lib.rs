@@ -14,6 +14,7 @@ mod routing_log;
 mod shutdown;
 mod sse;
 mod stats;
+mod system_one;
 #[cfg(test)]
 mod testing;
 mod usage_metrics;
@@ -580,6 +581,7 @@ pub fn build_llm_router(state: ServerState) -> Router {
 pub fn build_switchyard_router(state: ServerState) -> Router {
     let mut router = primary_llm_routes()
         .route("/v1/decision", post(decision))
+        .route("/v1/systemone", post(system_one::proxy))
         .route("/v1/messages/count_tokens", post(anthropic_count_tokens))
         .route(
             "/v1/responses/input_tokens",
@@ -1884,6 +1886,7 @@ mod tests {
 [llm_clients.upstream]
 format = "openai_chat"
 base_url = "http://127.0.0.1:9/v1"
+timeout_ms = 5000
 
 [targets.only]
 id = "only-model"
@@ -1950,6 +1953,7 @@ schema_version = 1
 [llm_clients.upstream]
 format = "openai_chat"
 base_url = "http://localhost:1/v1"
+timeout_ms = 5000
 [targets.judge]
 id = "judge-model"
 llm_client = "upstream"

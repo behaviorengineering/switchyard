@@ -6,6 +6,8 @@ schema_version = 1
 format = "openai_responses"
 base_url = "https://inference-api.nvidia.com/v1"
 api_key_env = "NVIDIA_API_KEY"
+# Passthrough routes require a deadline on this client.
+timeout_ms = 600000
 
 [decision_clients.decisions]
 format = "openai_decisions"

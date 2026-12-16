@@ -176,6 +176,39 @@ pub fn validate_trace_id(raw: &str) -> Option<String> {
     Some(id)
 }
 
+pub async fn get_failure_dump(trace_id: String) -> Response {
+    let Some(trace_id) = validate_trace_id(&trace_id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid trace_id"})),
+        )
+            .into_response();
+    };
+    match read_dump(&trace_id) {
+        Ok(body) => (
+            StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "not found"})),
+        )
+            .into_response(),
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "failure dumps disabled"})),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": error.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,38 +247,5 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_slice(&body).expect("json");
         assert_eq!(parsed["reason"], "upstream_exhausted");
         assert_eq!(parsed["attempts"][0]["http_status"], 429);
-    }
-}
-
-pub async fn get_failure_dump(trace_id: String) -> Response {
-    let Some(trace_id) = validate_trace_id(&trace_id) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid trace_id"})),
-        )
-            .into_response();
-    };
-    match read_dump(&trace_id) {
-        Ok(body) => (
-            StatusCode::OK,
-            [(axum::http::header::CONTENT_TYPE, "application/json")],
-            body,
-        )
-            .into_response(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "not found"})),
-        )
-            .into_response(),
-        Err(error) if error.kind() == io::ErrorKind::Unsupported => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"error": "failure dumps disabled"})),
-        )
-            .into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": error.to_string()})),
-        )
-            .into_response(),
     }
 }
